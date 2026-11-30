@@ -31,13 +31,13 @@ class ExecutionEngineAndWorkingPipelineTest {
 
         val flakyVerifyTool = object : IshaTool {
             override val id = "test_flaky_verify"
-            override val name = "chat_on_whatsapp" // Uses non-default timeout (15_000L) from RetryPolicy
+            override val name = "set_volume"
             override val description = "Synthetic verification test tool"
             override val category = ToolCategory.SYSTEM
 
             override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult {
                 // Ensure RetryPolicy.getToolTimeout is wired into ToolContext.timeoutMs
-                assertEquals(15_000L, context.timeoutMs)
+                assertEquals(1_500L, context.timeoutMs)
                 execCount.incrementAndGet()
                 return ToolResult.success(id, "Dispatched attempt ${execCount.get()}")
             }

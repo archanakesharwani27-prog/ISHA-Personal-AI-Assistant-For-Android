@@ -17,10 +17,43 @@ data class RoutedIntent(
 )
 
 /**
- * Fast deterministic intent router for AURA 2.0.
- * Determines whether a turn is an immediate device action or general conversational dialogue.
+ * Fast deterministic intent & guard router for ISHA 2.0.
+ * Single canonical classifier shared across OfflineReflexEngine and IshaToolRouter
+ * so complaint filtering, entity extraction, and intent categories never diverge.
  */
 object IntentRouter {
+
+    private val COMPLAINT_OR_ISSUE_REGEX = Regex(
+        "\\b(kharab|kharaab|problem|dikkat|issue|toot|toota|broken|not working|kaam nahi|nahi chal|kya hua|kyu)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val LIVE_WEB_INFO_REGEX = Regex(
+        "\\b(search|google|dhoondo|pata karo|latest news|news|khabar|samachar|weather|mausam|mosam|forecast|barish|rain|temperature|gold|silver|sona|chandi|petrol|diesel|cng|rate|price|bhav|mandi|stock|nifty|sensex|crypto|bitcoin|dollar|rupee|exchange rate|cricket|score|match|ipl|train|flight|pnr|meaning|matlab|who is|what is|which is|when is|where is|how to)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val LOCAL_STATUS_EXCLUSION_REGEX = Regex(
+        "\\b(battery|storage|space|ram|time|samay|date|tarikh|baje|wifi|wi-fi|bluetooth|hotspot|flashlight|torch|volume|brightness|dnd|notification|sms|call)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isComplaintOrProblem(text: String): Boolean {
+        val clean = text.lowercase().trim()
+        if (clean.isEmpty()) return false
+        // Allow genuine questions ("kya problem hai"?) vs commands if no explicit toggle verb
+        return COMPLAINT_OR_ISSUE_REGEX.containsMatchIn(clean)
+    }
+
+    fun isLiveWebInfoQuery(text: String): Boolean {
+        val clean = text.lowercase().trim()
+        if (clean.isEmpty()) return false
+        if (LIVE_WEB_INFO_REGEX.containsMatchIn(clean)) return true
+        // Open-ended factual "kya hai / kitna hai / kaun hai" that is NOT about local device sensors/settings
+        val factualWh = Regex("\\b(kya hai|kitna hai|kitne hai|kaun hai|kab hai)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(clean)
+        return factualWh && !LOCAL_STATUS_EXCLUSION_REGEX.containsMatchIn(clean)
+    }
 
     fun route(text: String): RoutedIntent {
         val clean = text.lowercase().trim()
@@ -30,30 +63,32 @@ object IntentRouter {
             return RoutedIntent(type = IntentType.ATTENTION_CHECK)
         }
 
-        // 2. Communication
-        if (clean.contains("call") || clean.contains("phone lagao") || clean.contains("dial")) {
+        // 2. Complaint / Troubleshooting guard (never hijack with device toggle actions)
+        val isNegative = isComplaintOrProblem(clean)
+
+        // 3. Communication
+        if (!isNegative && (clean.contains("call") || clean.contains("phone lagao") || clean.contains("dial"))) {
             return RoutedIntent(
                 type = IntentType.COMMUNICATION,
                 recommendedTool = "make_call"
             )
         }
-        if (clean.contains("whatsapp") || clean.contains("message bhej") || clean.contains("msg bhej")) {
+        if (!isNegative && (clean.contains("whatsapp") || clean.contains("message bhej") || clean.contains("msg bhej"))) {
             return RoutedIntent(
                 type = IntentType.COMMUNICATION,
                 recommendedTool = "send_whatsapp"
             )
         }
 
-        // 3. Media
-        if (clean.contains("gana bajao") || clean.contains("play song") || clean.contains("play music") || clean.contains("chalao")) {
+        // 4. Media
+        if (!isNegative && (clean.contains("gana bajao") || clean.contains("play song") || clean.contains("play music") || clean.contains("chalao"))) {
             return RoutedIntent(
                 type = IntentType.MEDIA_PLAYBACK,
                 recommendedTool = "play_media"
             )
         }
 
-        // 4. Device Controls
-        val isNegative = clean.contains("kharab") || clean.contains("problem") || clean.contains("dikkat") || clean.contains("issue")
+        // 5. Device Controls
         val isTorchAction = !isNegative && (clean.contains("flashlight") || clean.contains("torch")) &&
                 (clean.contains("on") || clean.contains("chalu") || clean.contains("jala") || clean.contains("chala") ||
                  clean.contains("band") || clean.contains("off") || clean.contains("bujha") || clean.contains("rok"))
@@ -65,16 +100,24 @@ object IntentRouter {
                 extractedEntities = mapOf("enable" to (!isOff).toString())
             )
         }
-        if (clean.contains("volume") || clean.contains("awaaz")) {
+        if (!isNegative && (clean.contains("volume") || clean.contains("awaaz"))) {
             return RoutedIntent(
                 type = IntentType.DEVICE_CONTROL,
                 recommendedTool = "set_volume"
             )
         }
-        if (clean.contains("bluetooth")) {
+        if (!isNegative && clean.contains("bluetooth")) {
             return RoutedIntent(
                 type = IntentType.DEVICE_CONTROL,
                 recommendedTool = "toggle_bluetooth"
+            )
+        }
+
+        // 6. Web / Information
+        if (isLiveWebInfoQuery(clean)) {
+            return RoutedIntent(
+                type = IntentType.INFORMATION,
+                recommendedTool = "search_internet"
             )
         }
 

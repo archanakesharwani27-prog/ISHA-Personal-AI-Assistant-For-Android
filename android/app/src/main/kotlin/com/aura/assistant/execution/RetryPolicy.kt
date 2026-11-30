@@ -53,9 +53,10 @@ data class RetryPolicy(
          */
         fun getPolicyForTool(toolName: String): RetryPolicy {
             return when (toolName) {
-                "web_search", "search_internet", "get_weather", "get_latest_news",
-                "send_whatsapp", "send_whatsapp_media", "dispatch_remote_command" -> NETWORK_POLICY
-                else -> DEFAULT
+                "web_search", "search_internet", "get_weather", "get_latest_news" -> NETWORK_POLICY
+                "set_volume", "set_brightness", "toggle_flashlight", "get_battery_status",
+                "get_current_time", "open_app" -> DEFAULT
+                else -> NO_RETRY
             }
         }
     }

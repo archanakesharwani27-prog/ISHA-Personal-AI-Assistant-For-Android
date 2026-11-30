@@ -278,38 +278,7 @@ open class IshaAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Queue-based plan execution
-        val plan = pendingPlan ?: return
-        if (planIndex >= plan.size) {
-            // All steps done — check verifyHint on the last step if present
-            val lastStep = plan.lastOrNull()
-            if (lastStep?.verifyHint != null) {
-                val verified = findNode(root, listOf(lastStep.verifyHint.lowercase())) != null
-                onPlanFinished(verified)
-            } else {
-                onPlanFinished(true)
-            }
-            return
-        }
-        val step = plan[planIndex]
-
-        // Try click step
-        if (step.clickHint != null) {
-            if (clickFirstMatch(root, listOf(step.clickHint.lowercase()))) {
-                planIndex++
-                scheduleNextStep(plan)
-            }
-        }
-
-        // Try type step (fires once per event after a click)
-        if (step.typeText != null) {
-            val focusedNode = findFocusedEditText(root)
-            if (focusedNode != null) {
-                typeIntoNode(focusedNode, step.typeText)
-                planIndex++
-                scheduleNextStep(plan)
-            }
-        }
+        // The scheduled runner owns plan advancement; accessibility events can arrive during a click.
     }
 
     /** Broadcasts plan completion result to Flutter via local broadcast. */
@@ -349,22 +318,20 @@ open class IshaAccessibilityService : AccessibilityService() {
         if (planIndex >= plan.size) { onPlanFinished(true); return }
         val step = plan[planIndex]
 
-        if (step.globalAction != null) {
-            performGlobalAction(step.globalAction)
-        }
-
-        val root = if (planTag.startsWith("whatsapp")) getWhatsappRoot() ?: rootInActiveWindow else rootInActiveWindow
-        if (root == null && step.clickHint != null) {
-            if (stepRetryCount < 4) {
-                stepRetryCount++
+        val root = rootInActiveWindow
+        if (root == null || root.packageName?.toString() !in planPackages) {
+            if (planIndex == 0 && !awaitingVerification && stepRetryCount++ < 4) {
                 stepHandler.postDelayed(stepRunnable, 500)
-                return
+            } else {
+                onPlanFinished(false)
             }
+            return
+        }
+        if (!awaitingVerification && step.globalAction != null && !performGlobalAction(step.globalAction)) {
             onPlanFinished(false)
             return
         }
-
-        if (step.clickHint != null && root != null) {
+        if (!awaitingVerification && step.clickHint != null) {
             val hints = step.clickHint.split("|").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
             val clicked = clickFirstMatch(root, hints)
             if (!clicked) {
@@ -378,11 +345,11 @@ open class IshaAccessibilityService : AccessibilityService() {
                 return
             }
         }
-        if (step.typeText != null && root != null) {
+        if (!awaitingVerification && step.typeText != null) {
             val focusedNode = findFocusedEditText(root) ?: findNode(root, listOf("com.whatsapp:id/search_input", "com.whatsapp:id/search_src_text", "com.whatsapp:id/entry"))
             if (focusedNode != null) {
                 focusedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                typeIntoNode(focusedNode, step.typeText)
+                if (!typeIntoNode(focusedNode, step.typeText)) { onPlanFinished(false); return }
             } else {
                 if (stepRetryCount < 4) {
                     stepRetryCount++
@@ -395,7 +362,8 @@ open class IshaAccessibilityService : AccessibilityService() {
             }
         }
 
-        if (step.verifyHint != null && root != null) {
+        if (step.verifyHint != null) {
+            awaitingVerification = true
             val verified = findNode(root, listOf(step.verifyHint.lowercase())) != null
             if (!verified) {
                 if (stepRetryCount < 4) {
@@ -410,11 +378,32 @@ open class IshaAccessibilityService : AccessibilityService() {
         }
 
         stepRetryCount = 0
+        awaitingVerification = false
         planIndex++
         scheduleNextStep(plan)
     }
 
+    private var awaitingVerification = false
+    private var planPackages = emptySet<String>()
+
     private fun startPlan(tag: String, steps: List<A11yStep>) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            stepHandler.post { startPlan(tag, steps) }
+            return
+        }
+        awaitingVerification = false
+        planPackages = when {
+            tag.startsWith("whatsapp") || tag == "clear_wa_chat" -> setOf("com.whatsapp", "com.whatsapp.w4b")
+            tag.startsWith("instagram") -> setOf("com.instagram.android")
+            tag.contains("youtube") -> setOf("com.google.android.youtube")
+            tag == "gmail" -> setOf("com.google.android.gm")
+            tag == "telegram_message" -> setOf("org.telegram.messenger", "org.telegram.messenger.web")
+            tag == "twitter_post" -> setOf("com.twitter.android")
+            tag == "facebook_post" -> setOf("com.facebook.katana", "com.facebook.lite")
+            tag == "clear_chrome_history" -> setOf("com.android.chrome")
+            tag == "upi_send_money" -> setOf("com.phonepe.app", "com.google.android.apps.nbu.paisa.user", "net.one97.paytm")
+            else -> setOfNotNull(rootInActiveWindow?.packageName?.toString())
+        }
         stepHandler.removeCallbacks(planTimeoutRunnable)
         stepHandler.removeCallbacks(stepRunnable)
         pendingPlan = steps
@@ -2964,19 +2953,10 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         if (root != null) {
             matched = clickFirstMatch(root, targetKeywords.map { it.lowercase() })
         }
-        if (!matched) {
-            try {
-                for (win in windows) {
-                    val winRoot = win.root ?: continue
-                    if (clickFirstMatch(winRoot, targetKeywords.map { it.lowercase() })) {
-                        matched = true
-                        break
-                    }
-                }
-            } catch (_: Exception) {}
-        }
         if (matched && !typeText.isNullOrBlank()) {
+            val windowId = root?.windowId
             stepHandler.postDelayed({
+                if (rootInActiveWindow?.windowId != windowId) return@postDelayed
                 val edit = findFocusedEditText(rootInActiveWindow)
                 if (edit != null) {
                     typeIntoNode(edit, typeText)
@@ -3520,13 +3500,13 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private fun typeIntoNode(node: AccessibilityNodeInfo, text: String) {
+    private fun typeIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
         node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
         node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     fun findAnyEditable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {

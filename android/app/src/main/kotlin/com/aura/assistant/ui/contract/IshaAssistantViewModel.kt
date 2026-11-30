@@ -299,6 +299,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 if (repository.getCurrentUserId() != sanitizedTarget) {
                     Log.i(TAG, "Switching user partition strictly: ${repository.getCurrentUserId()} -> $sanitizedTarget")
                     com.aura.assistant.sync.IshaCloudSyncBridge.stopSessionsListener()
+                    resetAccountContext()
                     repository.switchUser(targetUid)
                     _activeSessionId.value = ""
                     _chatMessages.value = emptyList()
@@ -345,7 +346,22 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private fun resetAccountContext() {
+        synchronized(pendingCommandQueue) { pendingCommandQueue.clear() }
+        textPrepJob?.cancel()
+        chatService.cancelCurrentGeneration()
+        _isGenerating.value = false
+        stopVoiceMode()
+        liveClient.recentChatContext = ""
+        com.aura.assistant.ai.IshaVoiceContextBridge.clear()
+        AuraMemoryManager.lastAction = null
+        AuraMemoryManager.lastToggleAction = null
+        _selectedAttachment.value = null
+        sessionReloadJob?.cancel()
+    }
+
     private fun loadInitialSessions() {
+        val owner = repository.getCurrentUserId()
         viewModelScope.launch(Dispatchers.IO) {
             val all = repository.getAllSessions()
             // Clean up any empty ghost sessions (sessions with 0 messages)
@@ -355,7 +371,15 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
             val remaining = repository.getAllSessions()
-            _sessions.value = remaining
+            val previousMessages = remaining.take(3).asReversed().flatMap { session ->
+                repository.getMessages(session.id).takeLast(60)
+            }
+            withContext(Dispatchers.Main) {
+                if (owner != repository.getCurrentUserId()) return@withContext
+                com.aura.assistant.ai.IshaVoiceContextBridge.restoreEarlier(previousMessages)
+                _sessions.value = remaining
+            }
+            if (owner != repository.getCurrentUserId()) return@launch
             // Fresh screen on cold launch (ChatGPT / Gemini style): clean screen, no auto-load of old chat
             _activeSessionId.value = ""
             _chatMessages.value = emptyList()
@@ -1186,6 +1210,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         if (repository.getCurrentUserId() != sanitizedTarget) {
             Log.i(TAG, "Switching user partition strictly in ViewModel: ${repository.getCurrentUserId()} -> $sanitizedTarget")
             com.aura.assistant.sync.IshaCloudSyncBridge.stopSessionsListener()
+            resetAccountContext()
             repository.switchUser(targetUid)
             _activeSessionId.value = ""
             _chatMessages.value = emptyList()

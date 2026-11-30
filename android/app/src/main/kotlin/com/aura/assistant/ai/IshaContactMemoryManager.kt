@@ -2,6 +2,7 @@ package com.aura.assistant.ai
 
 import android.content.Context
 import android.util.Log
+import com.aura.assistant.memory.MemoryAccount
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.io.File
@@ -56,16 +57,18 @@ object IshaContactMemoryManager {
 
     private val gson = Gson()
     private val contactsMap = java.util.concurrent.ConcurrentHashMap<String, IshaContactEntry>()
-    private var isInitialized = false
+    private var loadedAccount: String? = null
 
     /**
      * Initializes the contact memory from disk vault.
      */
     @Synchronized
     fun init(context: Context) {
-        if (isInitialized) return
+        val account = MemoryAccount.current(context)
+        if (loadedAccount == account) return
+        loadedAccount = account
         loadFromStorage(context)
-        isInitialized = true
+
         Log.i(TAG, "IshaContactMemoryManager initialized with ${contactsMap.size} saved contacts")
     }
 
@@ -183,6 +186,7 @@ object IshaContactMemoryManager {
      * Resolves an incoming phone number against ISHA's contact memory.
      * Distinguishes whether it's their CURRENT active number or an OLD previous number!
      */
+    @Synchronized
     fun resolveIncomingNumber(context: Context, rawNumber: String): ContactResolution? {
         init(context)
         val cleanNumber = normalizePhoneNumber(rawNumber)
@@ -216,29 +220,37 @@ object IshaContactMemoryManager {
     /**
      * Finds active phone number for a person's name (for calling / SMS / WhatsApp).
      */
-    fun getNumberByName(context: Context, rawName: String): String? {
+    fun getNumberByName(context: Context, rawName: String): String? =
+        getContactByName(context, rawName)?.primaryNumber
+
+    fun getContactByName(context: Context, rawName: String): IshaContactEntry? =
+        findCandidates(context, rawName).singleOrNull()
+
+    @Synchronized
+    fun findCandidates(context: Context, rawName: String): List<IshaContactEntry> {
         init(context)
-        val norm = normalizeName(rawName)
-        val match = contactsMap.values.firstOrNull { 
-            it.normalizedName == norm || it.normalizedName.contains(norm) || norm.contains(it.normalizedName)
-        }
-        return match?.primaryNumber
+        return matchNames(contactsMap.values, rawName)
     }
 
-    /**
-     * Retrieves full entry for a person.
-     */
-    fun getContactByName(context: Context, rawName: String): IshaContactEntry? {
-        init(context)
-        val norm = normalizeName(rawName)
-        return contactsMap.values.firstOrNull { 
-            it.normalizedName == norm || it.normalizedName.contains(norm) || norm.contains(it.normalizedName)
+    internal fun matchNames(entries: Collection<IshaContactEntry>, rawName: String): List<IshaContactEntry> {
+        val query = normalizeName(rawName)
+        if (query.isEmpty()) return emptyList()
+        val exact = entries.filter { it.normalizedName == query }
+        val candidates = if (exact.isNotEmpty()) exact else {
+            val tokens = query.split(" ")
+            entries.filter { entry ->
+                entry.name.trim().lowercase().split(Regex("\\s+")).containsAll(tokens) ||
+                    normalizeName(entry.note) == query
+            }
         }
+        return candidates.sortedWith(compareBy(IshaContactEntry::name, IshaContactEntry::primaryNumber))
+            .distinctBy(IshaContactEntry::primaryNumber)
     }
 
     /**
      * Returns all saved contacts.
      */
+    @Synchronized
     fun getAllContacts(context: Context): List<IshaContactEntry> {
         init(context)
         return contactsMap.values.toList().sortedBy { it.name }
@@ -247,6 +259,7 @@ object IshaContactMemoryManager {
     /**
      * Builds structured prompt context for Gemini system instructions so AI has 100% awareness of all numbers.
      */
+    @Synchronized
     fun buildPromptContext(context: Context): String {
         init(context)
         val all = contactsMap.values.toList()
@@ -274,11 +287,11 @@ object IshaContactMemoryManager {
             val json = gson.toJson(list)
 
             // 1. Save to internal vault file
-            val file = File(context.filesDir, VAULT_FILE_NAME)
+            val file = File(context.filesDir, "${loadedAccount}_$VAULT_FILE_NAME")
             file.writeText(json)
 
             // 2. Save backup to SharedPreferences
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            context.getSharedPreferences("${loadedAccount}_$PREFS_NAME", Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_CONTACTS_JSON, json)
                 .apply()
@@ -293,7 +306,7 @@ object IshaContactMemoryManager {
 
         // 1. Try loading from file
         try {
-            val file = File(context.filesDir, VAULT_FILE_NAME)
+            val file = File(context.filesDir, "${loadedAccount}_$VAULT_FILE_NAME")
             if (file.exists()) {
                 json = file.readText()
             }
@@ -304,7 +317,7 @@ object IshaContactMemoryManager {
         // 2. Fallback to backup prefs if file was missing
         if (json.isNullOrBlank()) {
             try {
-                json = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                json = context.getSharedPreferences("${loadedAccount}_$PREFS_NAME", Context.MODE_PRIVATE)
                     .getString(KEY_CONTACTS_JSON, null)
             } catch (_: Exception) {}
         }

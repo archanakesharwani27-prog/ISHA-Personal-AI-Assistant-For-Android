@@ -37,9 +37,10 @@ object ExperienceMemory {
     private const val MAX_PROMPT_LESSONS = 15   // how many to inject per session
 
     private val gson = Gson()
+    @Volatile private var hasPurgedStaleOnLaunch = false
 
     private fun getPrefs(context: Context): SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences("${MemoryAccount.current(context)}_$PREFS_NAME", Context.MODE_PRIVATE)
 
     // ── Write ─────────────────────────────────────────────────────────
 
@@ -181,8 +182,11 @@ object ExperienceMemory {
      *  - Capped at MAX_PROMPT_LESSONS to keep prompt concise
      */
     fun formatLessonsForPrompt(context: Context): String {
-        // Auto-sanitize any past false negative verification logs before building prompt
-        purgeStaleVerificationFailures(context)
+        // One-time startup hygiene purge instead of rewriting SharedPreferences/SQLite on every prompt build
+        if (!hasPurgedStaleOnLaunch) {
+            hasPurgedStaleOnLaunch = true
+            purgeStaleVerificationFailures(context)
+        }
 
         val dbLessons = try {
             AuraExperienceDatabase.getInstance(context).getLessonsForPrompt(MAX_PROMPT_LESSONS)

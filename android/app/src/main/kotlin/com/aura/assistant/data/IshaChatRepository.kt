@@ -133,6 +133,19 @@ class IshaChatRepository(private val context: Context, initialUserId: String = "
         }
     }
 
+    /** Search only when recall is requested, keeping conversations in their original deletable files. */
+    @Synchronized
+    fun searchSavedMessages(query: String): List<ChatMessage> {
+        val queryTerms = ChatRecall.terms(query)
+        if (queryTerms.isEmpty()) return emptyList()
+        val matches = ArrayList<ChatMessage>()
+        for (session in getAllSessions()) {
+            val messages = getMessages(session.id)
+            matches += ChatRecall.bestMatches(messages, queryTerms)
+        }
+        return ChatRecall.bestMatches(matches, queryTerms)
+    }
+
     @Synchronized
     fun createSession(title: String = "New Chat"): ChatSession {
         val sessions = getAllSessions()

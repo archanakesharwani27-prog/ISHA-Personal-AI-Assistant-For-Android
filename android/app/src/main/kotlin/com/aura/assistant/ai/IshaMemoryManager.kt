@@ -3,6 +3,7 @@ package com.aura.assistant.ai
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
+import com.aura.assistant.memory.MemoryAccount
 import com.aura.assistant.autonomy.RoutineEngine
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -45,8 +46,6 @@ object IshaMemoryManager {
     private val gson = Gson()
 
     @Volatile private var activeTargetDevice: String? = null
-    private val devicePinMap = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val devicePatternMap = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun setActiveTargetDevice(device: String?) {
         activeTargetDevice = device?.trim()
@@ -54,106 +53,16 @@ object IshaMemoryManager {
 
     fun getActiveTargetDevice(): String? = activeTargetDevice
 
-    fun saveDevicePin(device: String, pin: String, context: Context? = null) {
-        val cleanDev = device.trim().lowercase()
-        val cleanPin = pin.trim()
-        if (cleanDev.isNotBlank() && cleanPin.isNotBlank()) {
-            devicePinMap[cleanDev] = cleanPin
-            if (context != null) {
-                getPrefs(context).edit().putString("device_pin_$cleanDev", cleanPin).apply()
-            }
-        }
-    }
-
-    fun saveDevicePin(context: Context?, device: String, pin: String) {
-        saveDevicePin(device, pin, context)
-    }
-
-    fun getDevicePin(device: String, context: Context? = null): String? {
-        val cleanDev = device.trim().lowercase()
-        val inMem = devicePinMap[cleanDev] ?: devicePinMap.entries.firstOrNull { cleanDev.contains(it.key) || it.key.contains(cleanDev) }?.value
-        if (!inMem.isNullOrBlank()) return inMem
-
-        if (context != null) {
-            val fromPrefs = getPrefs(context).getString("device_pin_$cleanDev", null)
-            if (!fromPrefs.isNullOrBlank()) {
-                devicePinMap[cleanDev] = fromPrefs
-                return fromPrefs
-            }
-            val allPrefs = getPrefs(context).all
-            for ((key, value) in allPrefs) {
-                if (key.startsWith("device_pin_")) {
-                    val kDev = key.removePrefix("device_pin_").lowercase()
-                    if (cleanDev.contains(kDev) || kDev.contains(cleanDev)) {
-                        val pin = value as? String
-                        if (!pin.isNullOrBlank()) {
-                            devicePinMap[cleanDev] = pin
-                            return pin
-                        }
-                    }
-                }
-            }
-        }
-        // NOTE: No hardcoded credential fallback — credentials must be explicitly saved
-        //       via saveDevicePin() when user provides them, or supplied at call time.
-        return null
-    }
-
-    fun getDevicePin(context: Context?, device: String): String? {
-        return getDevicePin(device, context)
-    }
-
-    fun saveDevicePattern(device: String, pattern: String, context: Context? = null) {
-        val cleanDev = device.trim().lowercase()
-        val cleanPat = pattern.trim()
-        if (cleanDev.isNotBlank() && cleanPat.isNotBlank()) {
-            devicePatternMap[cleanDev] = cleanPat
-            if (context != null) {
-                getPrefs(context).edit().putString("device_pattern_$cleanDev", cleanPat).apply()
-            }
-        }
-    }
-
-    fun saveDevicePattern(context: Context?, device: String, pattern: String) {
-        saveDevicePattern(device, pattern, context)
-    }
-
-    fun getDevicePattern(device: String, context: Context? = null): String? {
-        val cleanDev = device.trim().lowercase()
-        val inMem = devicePatternMap[cleanDev] ?: devicePatternMap.entries.firstOrNull { cleanDev.contains(it.key) || it.key.contains(cleanDev) }?.value
-        if (!inMem.isNullOrBlank()) return inMem
-
-        if (context != null) {
-            val fromPrefs = getPrefs(context).getString("device_pattern_$cleanDev", null)
-            if (!fromPrefs.isNullOrBlank()) {
-                devicePatternMap[cleanDev] = fromPrefs
-                return fromPrefs
-            }
-            val allPrefs = getPrefs(context).all
-            for ((key, value) in allPrefs) {
-                if (key.startsWith("device_pattern_")) {
-                    val kDev = key.removePrefix("device_pattern_").lowercase()
-                    if (cleanDev.contains(kDev) || kDev.contains(cleanDev)) {
-                        val pat = value as? String
-                        if (!pat.isNullOrBlank()) {
-                            devicePatternMap[cleanDev] = pat
-                            return pat
-                        }
-                    }
-                }
-            }
-        }
-        // NOTE: No hardcoded credential fallback — patterns must be explicitly saved
-        //       via saveDevicePattern() when user provides them, or supplied at call time.
-        return null
-    }
-
-    fun getDevicePattern(context: Context?, device: String): String? {
-        return getDevicePattern(device, context)
+    fun clearDeviceCredentials(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val edit = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("device_pin_") || it.startsWith("device_pattern_") }
+            .forEach { edit.remove(it) }
+        edit.apply()
     }
 
     private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.getSharedPreferences("${MemoryAccount.current(context)}_$PREFS_NAME", Context.MODE_PRIVATE)
     }
 
     /**
@@ -200,7 +109,9 @@ object IshaMemoryManager {
      */
     fun forgetFact(context: Context, key: String) {
         val cleanKey = key.trim().lowercase()
-        getPrefs(context).edit().remove("$MEM_PREFIX$cleanKey").apply()
+        val edit = getPrefs(context).edit().remove("$MEM_PREFIX$cleanKey")
+        if (cleanKey in setOf("name", "username", "user_name")) edit.remove(KEY_USER_NAME)
+        edit.apply()
     }
 
     /**
@@ -210,7 +121,7 @@ object IshaMemoryManager {
         val prefs = getPrefs(context)
         val editor = prefs.edit()
         for (k in prefs.all.keys) {
-            if (k.startsWith(MEM_PREFIX)) {
+            if (k.startsWith(MEM_PREFIX) || k == KEY_USER_NAME) {
                 editor.remove(k)
             }
         }
@@ -325,9 +236,10 @@ object IshaMemoryManager {
      * Returns the user's preferred name (defaults to "Ansh Kesharwani").
      */
     fun getUserName(context: Context): String {
-        val raw = getPrefs(context).getString(KEY_USER_NAME, "Ansh Kesharwani") ?: "Ansh Kesharwani"
+        val profileName = com.aura.assistant.auth.IshaAuthManager.sessionState.value.name.ifBlank { "Boss" }
+        val raw = getPrefs(context).getString(KEY_USER_NAME, profileName) ?: profileName
         val invalid = setOf("kya", "kaun", "what", "who", "user", "someone", "dost")
-        return if (raw.isBlank() || raw.lowercase() in invalid) "Ansh Kesharwani" else raw
+        return if (raw.isBlank() || raw.lowercase() in invalid) profileName else raw
     }
 
     /**
@@ -407,10 +319,10 @@ object IshaMemoryManager {
 
         if (!activeWaContact.isNullOrBlank()) {
             sb.appendLine("• ACTIVE WHATSAPP CHAT ON SCREEN: '$activeWaContact'")
-            sb.appendLine("  -> ZERO-DISAMBIGUATION RULE: Boss is currently looking at WhatsApp chat with '$activeWaContact'. If Boss says 'reply kro', 'reply karo', 'baat karo', 'isse baat karo', 'unhe bolo', 'message bhejo', DO NOT ASK 'kisko bhejun' or 'kya likhun'! The contact is '$activeWaContact'. Read recent screen messages, formulate a context-appropriate, charming reply in Isha's persona, and IMMEDIATELY send it autonomously without asking permission!")
+            sb.appendLine("Use this contact as a candidate for a reply. Confirm the recipient and actual message with the user before sending.")
         } else if (isWaOpen && !lastContact.isNullOrBlank()) {
             sb.appendLine("• ACTIVE WHATSAPP SCREEN (Recently targeted contact: '$lastContact')")
-            sb.appendLine("  -> ZERO-DISAMBIGUATION RULE: WhatsApp is open. If Boss says 'reply kro' / 'baat karo', target contact is '$lastContact' or the active chat on screen. DO NOT ASK 'kisko bhejun'!")
+            sb.appendLine("Use this contact as a candidate for a reply. Confirm the recipient and actual message with the user before sending.")
         } else if (!lastContact.isNullOrBlank()) {
             sb.appendLine("• LAST TARGETED WHATSAPP CONTACT: '$lastContact' (Use as default if user refers to 'usse' / 'unhe' / 'unse' / 'reply kro').")
         }
@@ -453,23 +365,13 @@ object IshaMemoryManager {
         if (otherDevices.isNotEmpty()) {
             val devListStr = otherDevices.joinToString(", ") { "${it.deviceAlias} (${it.deviceName}, Battery: ${it.batteryLevel}%, Online: ${it.isOnline})" }
             sb.appendLine("• Linked Ecosystem Devices: $devListStr")
-            sb.appendLine("  -> CROSS-DEVICE ROUTING RULE: If Boss mentions another phone/device (e.g. 'Samsung', 'Lava', 'OnePlus', 'Pixel', 'dusre phone me song play karo', 'dusre phone me URL chalao', 'dusra phone unlock/lock karo'), you MUST route it to that target device! For songs/videos use play_youtube(query=..., target_device=...) or dispatch_remote_command. NEVER execute locally on this phone if the user asked to do it on another device!")
+            sb.appendLine("  -> CROSS-DEVICE ROUTING RULE: If Boss mentions another phone/device (e.g. 'Samsung', 'Lava', 'OnePlus', 'Pixel', 'dusre phone me song play karo', 'dusre phone me URL chalao', 'dusra phone unlock/lock karo'), you MUST route it to that target device! For saved routines use run_named_routine with the exact target. Remote actions are limited to the paired controls. Never ask for or transmit an unlock credential. NEVER execute locally on this phone if the user asked to do it on another device!")
         }
 
         val activeDev = getActiveTargetDevice()
         if (!activeDev.isNullOrBlank()) {
             sb.appendLine("• ACTIVE ECOSYSTEM TARGET DEVICE: '$activeDev'")
             sb.appendLine("  -> PERSISTENT DEVICE CONTEXT RULE: Boss is currently working with '$activeDev'. In all subsequent commands in this conversation (e.g. 'phone unlock to kro', 'whatsapp install krdo', 'app open karo', 'lock karo', 'status dekho'), you MUST CONTINUE ROUTING TO '$activeDev' using dispatch_remote_command(target_device=\"$activeDev\", ...)! Do NOT execute locally on this phone unless Boss explicitly says 'is phone me' or 'this phone'!")
-            val pin = getDevicePin(activeDev)
-            if (!pin.isNullOrBlank()) {
-                // Credential masked in prompt to prevent ADB logcat / prompt exposure — auto-supplied securely at dispatch time
-                sb.appendLine("  -> SAVED UNLOCK PIN for '$activeDev': [stored securely in memory, will auto-supply at dispatch time].")
-            }
-            val pat = getDevicePattern(activeDev)
-            if (!pat.isNullOrBlank()) {
-                // Pattern masked in prompt to prevent ADB logcat / prompt exposure — auto-supplied securely at dispatch time
-                sb.appendLine("  -> SAVED UNLOCK PATTERN for '$activeDev': [stored securely in memory, will auto-supply at dispatch time].")
-            }
         }
 
         return sb.toString()
@@ -493,24 +395,6 @@ object IshaMemoryManager {
                 setActiveTargetDevice(dev.deviceAlias)
                 break
             }
-        }
-
-        // Auto-detect PIN code (e.g. "41578", "pin 41578", "unlock nahi hua hai 41578")
-        val pinMatch = Regex("""\b(\d{4,8})\b""").find(clean)
-        if (pinMatch != null && (lowerClean.contains("pin") || lowerClean.contains("unlock") || lowerClean.contains("lock") || lowerClean.contains("code") || lowerClean.contains("password"))) {
-            val pinVal = pinMatch.groupValues[1]
-            val dev = getActiveTargetDevice() ?: "Lava"
-            saveDevicePin(dev, pinVal, context)
-            Log.i(TAG, "🧠 [AUTO-MEMORY] Saved unlock PIN '$pinVal' for device '$dev'")
-        }
-
-        // Auto-detect Pattern (e.g. "4,1,5,7,8", "4-1-5-7-8", "pattern lock 4,1,5,7,8")
-        val patternMatch = Regex("""\b([1-9](?:[, -][1-9]){2,8})\b""").find(clean)
-        if (patternMatch != null && (lowerClean.contains("pattern") || lowerClean.contains("lock") || lowerClean.contains("unlock"))) {
-            val patVal = patternMatch.groupValues[1]
-            val dev = getActiveTargetDevice() ?: "Lava"
-            saveDevicePattern(dev, patVal, context)
-            Log.i(TAG, "🧠 [AUTO-MEMORY] Saved unlock pattern '$patVal' for device '$dev'")
         }
 
         // Never auto-extract facts from questions or inquiries!
@@ -677,7 +561,13 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
     // ║ Female AI companion created by Ansh Kesharwani, addressing user as "Boss".       ║
     // ║ Do NOT alter this persona, its core tone, or device execution rules.            ║
     // ╚══════════════════════════════════════════════════════════════════════════════════╝
-    fun buildSystemPrompt(context: Context, isVoiceMode: Boolean = false, language: String? = null): String {
+    fun buildSystemPrompt(
+        context: Context,
+        isVoiceMode: Boolean = false,
+        language: String? = null,
+        compactForFastLlm: Boolean = false,
+        allowedTools: Set<String>? = null
+    ): String {
         val userName = getUserName(context)
         val now = SimpleDateFormat("EEEE, dd MMMM yyyy HH:mm:ss", Locale.getDefault()).format(Date())
 
@@ -708,10 +598,48 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
         }
 
         val learnedRulesSection = formatLearnedRulesSection(context)
-        val memorySection = formatMemorySection(context)
+        val advisorGuidance = "Use the user's own words, preferences and relevant past conversations when giving advice. Offer practical choices and let the user decide. When context is missing or conflicts, ask a specific question. Never invent a shared memory."
+        val memorySection = advisorGuidance + "\n" + formatMemorySection(context)
         val lessonsSection = com.aura.assistant.memory.ExperienceMemory.formatLessonsForPrompt(context)
         val contactSection = IshaContactMemoryManager.buildPromptContext(context)
         val liveContextSection = buildLiveContextSection(context)
+        val resolvedSalutation = com.aura.assistant.data.IshaPersonaPreferences.getResolvedSalutation(context, userName)
+        val personaConfig = com.aura.assistant.data.IshaPersonaPreferences.getPersonaConfig(context)
+
+        val languageRuleShort = when (language?.lowercase()) {
+            "hindi" -> "Language: Pure Hindi (Devanagari script only)."
+            "english" -> "Language: Warm, natural English."
+            else -> "Language: Natural conversational Hinglish (Roman script, e.g. 'Haan Boss, abhi kar deti hoon'). Never output Korean/Chinese/Japanese scripts."
+        }
+
+        if (compactForFastLlm) {
+            val activeToolsHint = if (!allowedTools.isNullOrEmpty()) {
+                "\nAVAILABLE TOOLS FOR THIS TURN: ${allowedTools.sorted().joinToString(", ")}"
+            } else ""
+            return """
+Aap ISHA hain — Ansh Kesharwani (creator) dwara banayi gayi loyal, sweet female AI companion. User ("$userName") ko hamesha "$resolvedSalutation" bol kar address karein.
+STRICT FEMALE STREE-LING GRAMMAR: karti hoon, kar doongi, bol rahi hoon, samajh gayi, dekh rahi hoon (NEVER karta hoon / karunga / samajh gaya).
+${personaConfig.archetype.promptDirective}
+$languageRuleShort
+
+TEMPORAL MATRIX:
+- Present (Aaj): $todayDateStr | Session anchor: $currentTimeStr ($timeOfDay) — ALWAYS call get_current_time for live time/date, never guess from session time.
+- Past: Yesterday $yesterdayDateStr | Day before $dayBeforeYesterdayStr
+- Future: Tomorrow $tomorrowDateStr | Day after $dayAfterTomorrowStr
+${if (learnedRulesSection.isNotBlank()) "\n$learnedRulesSection" else ""}${if (memorySection.isNotBlank()) "\n$memorySection" else ""}${if (contactSection.isNotBlank()) "\n$contactSection" else ""}${if (lessonsSection.isNotBlank()) "\n$lessonsSection" else ""}${if (liveContextSection.isNotBlank()) "\n$liveContextSection" else ""}$activeToolsHint
+
+CORE EXECUTION & HONESTY RULES:
+1. ZERO HALLUCINATION: Kabhi bina tool call kiye "kar diya / bhej diya / set ho gaya" mat bolo. Tool missing ya error ho toh sach batao.
+2. VERIFICATION CONTRACT: Jab tool result `status: in_progress` ya `verified: false` ho, "Done" mat bolo — ongoing status batao ("YouTube par open karke play kar rahi hoon Boss..."). Sirf `verified: true` / confirmed success pe done bolo.
+3. READ vs TOGGLE: Status queries (`battery`, `wifi name`, `bluetooth status`, `storage`, `notifications`) pe READ tool call karo, toggle nahi!
+4. LIVE WEB & FACTS: Gold/petrol/news/weather/prices/live facts -> `search_internet` or `get_latest_news` (never guess prices or search local files for web facts).
+5. COMPLAINTS: Agar user device kharab/broken hone ki baat kare (`kharab`, `problem`, `dikkat`), empathize karo — hardware toggle mat chalao.
+6. COMPOUND TASKS: Multi-part commands ("X aur Y") mein saare tools call karo; intermediate chatter mat karo.
+7. WHATSAPP & CALLS: `make_call` mein contact name hone par random phone_number mat daalo. Confirm the recipient and message before sending; `type_message` sirf draft/type ke liye.
+8. CONCISENESS: Greetings ("Hi/Hello") par sirf 1-2 line sweet reply do, bina maange battery/time/news dump mat do. Follow-ups (`kya kya`, `aur`, `isko`) pichle topic par grounded rakho.
+            """.trimIndent()
+        }
+
         val touchlessJarvisSection = buildTouchlessJarvisProtocolSection()
 
         val languageDirective = when (language?.lowercase()) {
@@ -739,9 +667,7 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
             """.trimIndent()
         }
 
-        // Dynamic User Persona & Profile Configuration (Non-hardcoded)
-        val personaConfig = com.aura.assistant.data.IshaPersonaPreferences.getPersonaConfig(context)
-        val resolvedSalutation = com.aura.assistant.data.IshaPersonaPreferences.getResolvedSalutation(context, userName)
+        // personaConfig & resolvedSalutation already resolved above for both compact & full modes
 
         val personaSection = buildString {
             appendLine("══════════════════════════════════════════════════════════════════════════════")
@@ -965,7 +891,10 @@ Alarm set       → Alarm set ho gaya Boss, [time] baje ring karugi!
 Call made       → [Name] ko call kar rahi hoon Boss!
 Time checked    → Abhi [time] baje hain Boss!
 
-COMPLETE TOOL REFERENCE (use EXACTLY these — no variations):
+${if (allowedTools != null) {
+    if (allowedTools.isEmpty()) "TOOLS FOR THIS TURN: None required (respond directly in warm conversational Hindi/Hinglish)."
+    else "ROUTED TOOLS FOR THIS TURN (use EXACTLY these — no variations): ${allowedTools.sorted().joinToString(", ")}"
+} else """COMPLETE TOOL REFERENCE (use EXACTLY these — no variations):
 COMMUNICATION & SOCIAL: make_call, send_sms, send_whatsapp, type_message, chat_on_whatsapp, send_whatsapp_media,
   delete_whatsapp_media, whatsapp_post_status, whatsapp_trigger_backup, whatsapp_open_settings,
   instagram_like_post, instagram_comment_post, instagram_send_dm, instagram_post_story, instagram_navigate,
@@ -999,7 +928,7 @@ SCREEN VISION & UI: get_screen_context, read_screen_text, find_and_tap, screen_t
   dismiss_screen_popups (Reflection agent: dismiss ads, rating popups, consent dialogs, '✕', 'Skip'),
   share_media, get_clipboard_text, set_clipboard
 MEMORY & APPS: remember_fact, recall_memory, teach_command_rule,
-  open_app, perform_app_action, manage_app_storage, install_store_app, emergency_sos
+  open_app, perform_app_action, manage_app_storage, install_store_app, emergency_sos"""}
 
 CRITICAL OPERATIONAL RULES & UNIVERSAL TOOL ROUTING MATRIX:
 1. READ / STATUS vs ACTION / TOGGLE (NEVER TOGGLE ON A READ QUERY):

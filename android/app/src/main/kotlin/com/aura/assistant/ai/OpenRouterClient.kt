@@ -1,5 +1,8 @@
 package com.aura.assistant.ai
 
+import com.aura.assistant.execution.LocalCommandPlan
+import com.aura.assistant.execution.LocalStep
+
 import android.content.Context
 import android.util.Log
 import com.aura.assistant.config.Secrets
@@ -26,32 +29,70 @@ import java.util.concurrent.TimeUnit
  * - Full OpenAI Function Calling schema support for native Android tools.
  * - Used autonomously by ISHA for fast conversational turns and sub-second tool execution.
  */
-class OpenRouterClient(private val context: Context) {
+class OpenRouterClient(
+    private val context: Context,
+    customHttpClient: OkHttpClient? = null
+) {
 
     companion object {
         private const val TAG = "FastLlmClient"
         private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
         private const val OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+        private const val BILLING_COOLDOWN_MS = 10 * 60_000L
+        private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
 
         private val GROQ_MODELS = listOf(
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
-            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b"
         )
 
         private val OPENROUTER_MODELS = listOf(
-            "meta-llama/llama-3.1-8b-instruct",
             "meta-llama/llama-3.3-70b-instruct",
-            "qwen/qwen-2.5-7b-instruct",
-            "meta-llama/llama-3.2-3b-instruct"
+            "meta-llama/llama-3.1-8b-instruct"
         )
+
+        @Volatile internal var groqCooldownUntilMs: Long = 0L
+        @Volatile internal var openRouterCooldownUntilMs: Long = 0L
+
+        internal fun resetCooldownsForTest() {
+            groqCooldownUntilMs = 0L
+            openRouterCooldownUntilMs = 0L
+        }
     }
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = customHttpClient ?: OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
+
+    private fun openRouterHeaders(): Map<String, String> = mapOf(
+        "HTTP-Referer" to "https://github.com/archanakesharwani27-prog/ISHA-Personal-AI-Assistant-For-Android",
+        "X-Title" to "ISHA AI Assistant"
+    )
+
+    private fun recordProviderFailure(url: String, code: Int?) {
+        val now = System.currentTimeMillis()
+        val cooldown = when (code) {
+            402, 401 -> BILLING_COOLDOWN_MS
+            429 -> RATE_LIMIT_COOLDOWN_MS
+            else -> 0L
+        }
+        if (cooldown <= 0L) return
+        if (url == OPENROUTER_URL) {
+            openRouterCooldownUntilMs = now + cooldown
+            Log.w(TAG, "Cooling down OpenRouter for ${cooldown / 1000}s after HTTP $code")
+        } else if (url == GROQ_URL) {
+            groqCooldownUntilMs = now + cooldown
+            Log.w(TAG, "Cooling down Groq for ${cooldown / 1000}s after HTTP $code")
+        }
+    }
+
+    private fun extractHttpCode(e: Throwable?): Int? {
+        val msg = e?.message ?: return null
+        val match = Regex("HTTP\\s+(\\d{3})").find(msg) ?: return null
+        return match.groupValues[1].toIntOrNull()
+    }
 
     /**
      * Autonomously streams chat response using Groq (Tier 0: ~80ms) or OpenRouter (Tier 1: ~150ms).
@@ -62,53 +103,66 @@ class OpenRouterClient(private val context: Context) {
         prompt: String,
         callback: ChatStreamCallback
     ): String = withContext(Dispatchers.IO) {
-        val openRouterKey = Secrets.getActiveOpenRouterKey(context)
-        if (openRouterKey.isNotBlank()) {
-            try {
-                Log.i(TAG, "⚡ Attempting Tier-1 OpenRouter streaming (<200ms)...")
-                return@withContext executeChatStream(
-                    url = OPENROUTER_URL,
-                    apiKey = openRouterKey,
-                    models = OPENROUTER_MODELS,
-                    extraHeaders = mapOf(
-                        "HTTP-Referer" to "https://github.com/archanakesharwani27-prog/ISHA-Personal-AI-Assistant-For-Android",
-                        "X-Title" to "ISHA AI Assistant"
-                    ),
-                    systemPrompt = systemPrompt,
-                    history = history,
-                    prompt = prompt,
-                    callback = callback
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "OpenRouter attempt failed (${e.message}), trying Groq...")
-            }
-        }
+        var lastError: Exception? = null
+        var anyKeyConfigured = false
+        val now = System.currentTimeMillis()
 
         val groqKey = Secrets.getActiveGroqKey(context)
         if (groqKey.isNotBlank()) {
-            try {
-                Log.i(TAG, "⚡ Attempting Tier-0 Groq LPU streaming (<100ms)...")
-                return@withContext executeChatStream(
-                    url = GROQ_URL,
-                    apiKey = groqKey,
-                    models = GROQ_MODELS,
-                    extraHeaders = emptyMap(),
-                    systemPrompt = systemPrompt,
-                    history = history,
-                    prompt = prompt,
-                    callback = callback
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "Groq attempt failed (${e.message})...")
+            anyKeyConfigured = true
+            if (now >= groqCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-0 Groq LPU streaming (<100ms)...")
+                    return@withContext executeChatStream(
+                        url = GROQ_URL,
+                        apiKey = groqKey,
+                        models = GROQ_MODELS,
+                        extraHeaders = emptyMap(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        callback = callback
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(GROQ_URL, extractHttpCode(e))
+                    Log.w(TAG, "Groq streaming attempt failed (${e.message}), trying OpenRouter...")
+                }
             }
         }
 
-        throw IllegalStateException("Neither OpenRouter nor Groq API keys are available")
+        val openRouterKey = Secrets.getActiveOpenRouterKey(context)
+        if (openRouterKey.isNotBlank()) {
+            anyKeyConfigured = true
+            if (now >= openRouterCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-1 OpenRouter streaming (<200ms)...")
+                    return@withContext executeChatStream(
+                        url = OPENROUTER_URL,
+                        apiKey = openRouterKey,
+                        models = OPENROUTER_MODELS,
+                        extraHeaders = openRouterHeaders(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        callback = callback
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(OPENROUTER_URL, extractHttpCode(e))
+                    Log.w(TAG, "OpenRouter streaming attempt failed (${e.message})...")
+                }
+            }
+        }
+
+        if (!anyKeyConfigured) {
+            throw IllegalStateException("Neither OpenRouter nor Groq API keys are available")
+        }
+        throw (lastError ?: IllegalStateException("Fast LLM providers currently in cooldown"))
     }
 
     /**
-     * Executes fast chat with OpenAI-compatible tool calling support using OpenRouter or Groq.
-     * When tools are provided, the model can invoke native device tools in <500ms.
+     * Executes fast chat with OpenAI-compatible tool calling support using Groq or OpenRouter.
      */
     suspend fun streamChatWithTools(
         systemPrompt: String,
@@ -122,52 +176,105 @@ class OpenRouterClient(private val context: Context) {
             return@withContext streamFastChat(systemPrompt, history, prompt, callback)
         }
 
-        val openRouterKey = Secrets.getActiveOpenRouterKey(context)
-        if (openRouterKey.isNotBlank()) {
-            try {
-                Log.i(TAG, "⚡ Attempting Tier-1 OpenRouter with ${tools.size()} tools (<500ms)...")
-                return@withContext executeChatWithTools(
-                    url = OPENROUTER_URL,
-                    apiKey = openRouterKey,
-                    models = OPENROUTER_MODELS,
-                    extraHeaders = mapOf(
-                        "HTTP-Referer" to "https://github.com/archanakesharwani27-prog/ISHA-Personal-AI-Assistant-For-Android",
-                        "X-Title" to "ISHA AI Assistant"
-                    ),
-                    systemPrompt = systemPrompt,
-                    history = history,
-                    prompt = prompt,
-                    tools = tools,
-                    callback = callback,
-                    onExecuteTool = onExecuteTool
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "OpenRouter tools attempt failed (${e.message}), trying Groq...")
-            }
-        }
+        var lastError: Exception? = null
+        var anyKeyConfigured = false
+        val now = System.currentTimeMillis()
 
         val groqKey = Secrets.getActiveGroqKey(context)
         if (groqKey.isNotBlank()) {
-            try {
-                Log.i(TAG, "⚡ Attempting Tier-0 Groq LPU with ${tools.size()} tools...")
-                return@withContext executeChatWithTools(
-                    url = GROQ_URL,
-                    apiKey = groqKey,
-                    models = GROQ_MODELS,
-                    extraHeaders = emptyMap(),
-                    systemPrompt = systemPrompt,
-                    history = history,
-                    prompt = prompt,
-                    tools = tools,
-                    callback = callback,
-                    onExecuteTool = onExecuteTool
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "Groq tools attempt failed (${e.message})...")
+            anyKeyConfigured = true
+            if (now >= groqCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-0 Groq LPU with ${tools.size()} tools...")
+                    return@withContext executeChatWithTools(
+                        url = GROQ_URL,
+                        apiKey = groqKey,
+                        models = GROQ_MODELS,
+                        extraHeaders = emptyMap(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        tools = tools,
+                        callback = callback,
+                        onExecuteTool = onExecuteTool
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(GROQ_URL, extractHttpCode(e))
+                    Log.w(TAG, "Groq tools attempt failed (${e.message}), trying OpenRouter...")
+                }
             }
         }
 
-        throw IllegalStateException("Neither OpenRouter nor Groq API keys are available")
+        val openRouterKey = Secrets.getActiveOpenRouterKey(context)
+        if (openRouterKey.isNotBlank()) {
+            anyKeyConfigured = true
+            if (now >= openRouterCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-1 OpenRouter with ${tools.size()} tools...")
+                    return@withContext executeChatWithTools(
+                        url = OPENROUTER_URL,
+                        apiKey = openRouterKey,
+                        models = OPENROUTER_MODELS,
+                        extraHeaders = openRouterHeaders(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        tools = tools,
+                        callback = callback,
+                        onExecuteTool = onExecuteTool
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(OPENROUTER_URL, extractHttpCode(e))
+                    Log.w(TAG, "OpenRouter tools attempt failed (${e.message})...")
+                }
+            }
+        }
+
+        if (!anyKeyConfigured) {
+            throw IllegalStateException("Neither OpenRouter nor Groq API keys are available")
+        }
+        throw (lastError ?: IllegalStateException("Fast LLM tool providers currently in cooldown"))
+    }
+
+    private fun buildMessagesArray(
+        systemPrompt: String,
+        history: List<ChatMessage>,
+        prompt: String
+    ): JsonArray {
+        val messagesArray = JsonArray()
+        if (systemPrompt.isNotBlank()) {
+            messagesArray.add(JsonObject().apply {
+                addProperty("role", "system")
+                addProperty("content", systemPrompt)
+            })
+        }
+        val recentHistory = history.takeLast(6)
+        for (msg in recentHistory) {
+            val role = when (msg.role) {
+                MessageRole.USER -> "user"
+                MessageRole.ASSISTANT -> "assistant"
+                MessageRole.TOOL -> "assistant"
+            }
+            if (msg.text.isNotBlank()) {
+                val formattedContent = if (msg.role == MessageRole.TOOL) {
+                    val toolTag = if (!msg.toolName.isNullOrBlank()) "[Tool Result: ${msg.toolName}] " else "[Tool Result] "
+                    "$toolTag${msg.text.take(400)}"
+                } else {
+                    msg.text.take(600)
+                }
+                messagesArray.add(JsonObject().apply {
+                    addProperty("role", role)
+                    addProperty("content", formattedContent)
+                })
+            }
+        }
+        messagesArray.add(JsonObject().apply {
+            addProperty("role", "user")
+            addProperty("content", prompt)
+        })
+        return messagesArray
     }
 
     private suspend fun executeChatWithTools(
@@ -182,43 +289,7 @@ class OpenRouterClient(private val context: Context) {
         callback: ChatStreamCallback,
         onExecuteTool: suspend (name: String, args: JsonObject) -> JsonObject
     ): String = withContext(Dispatchers.IO) {
-        val messagesArray = JsonArray()
-
-        // 1. System Prompt
-        if (systemPrompt.isNotBlank()) {
-            messagesArray.add(JsonObject().apply {
-                addProperty("role", "system")
-                addProperty("content", systemPrompt)
-            })
-        }
-
-        // 2. Prior History (last 8 turns for speed)
-        val recentHistory = history.takeLast(8)
-        for (msg in recentHistory) {
-            val role = when (msg.role) {
-                MessageRole.USER -> "user"
-                MessageRole.ASSISTANT -> "assistant"
-                MessageRole.TOOL -> "assistant"
-            }
-            if (msg.text.isNotBlank()) {
-                val formattedContent = if (msg.role == MessageRole.TOOL) {
-                    val toolTag = if (!msg.toolName.isNullOrBlank()) "[Tool Result: ${msg.toolName}] " else "[Tool Result] "
-                    "$toolTag${msg.text}"
-                } else {
-                    msg.text
-                }
-                messagesArray.add(JsonObject().apply {
-                    addProperty("role", role)
-                    addProperty("content", formattedContent)
-                })
-            }
-        }
-
-        // 3. User Turn
-        messagesArray.add(JsonObject().apply {
-            addProperty("role", "user")
-            addProperty("content", prompt)
-        })
+        val messagesArray = buildMessagesArray(systemPrompt, history, prompt)
 
         var lastException: Exception? = null
 
@@ -282,22 +353,20 @@ class OpenRouterClient(private val context: Context) {
                         activeMessages.add(message) // Add assistant turn with tool_calls
 
                         var needsFollowUpStep = false
-                        for (i in 0 until toolCalls.size()) {
-                            val callObj = toolCalls.get(i).asJsonObject
-                            val callId = callObj.get("id")?.asString ?: "call_${System.currentTimeMillis()}"
-                            val fn = callObj.getAsJsonObject("function")
-                            val toolName = fn.get("name")?.asString ?: continue
-                            val argsStr = fn.get("arguments")?.asString ?: "{}"
-                            val toolArgs = try {
-                                JsonParser.parseString(argsStr).asJsonObject
-                            } catch (_: Exception) {
-                                JsonObject()
-                            }
-
-                            Log.i(TAG, "⚡ Executing native tool: $toolName with args: $toolArgs")
-                            val toolResult = onExecuteTool(toolName, toolArgs)
+                        val steps = toolCalls.map { element ->
+                            val call = element.asJsonObject
+                            val fn = call.getAsJsonObject("function")
+                            LocalStep(fn.get("name").asString,
+                                JsonParser.parseString(fn.get("arguments")?.asString ?: "{}").asJsonObject,
+                                call.get("id").asString)
+                        }
+                        val results = LocalCommandPlan.run(steps) { command ->
                             executedToolCount++
-
+                            onExecuteTool(command.name, command.arguments)
+                        }
+                        for ((command, toolResult) in results) {
+                            val toolName = command.name
+                            val callId = command.id
                             if (toolName in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "get_screen_context", "read_notifications")) {
                                 needsFollowUpStep = true
                             }
@@ -311,7 +380,7 @@ class OpenRouterClient(private val context: Context) {
                             activeMessages.add(toolRespMsg)
                         }
 
-                        if (step < maxToolSteps && (isMultiStepPrompt || needsFollowUpStep)) {
+                        if (results.all { it.second.get("status")?.asString == "success" } && step < maxToolSteps && (isMultiStepPrompt || needsFollowUpStep)) {
                             // Continue loop so the model retains `tools` and can chain next step cleanly
                             continue
                         }
@@ -362,6 +431,10 @@ class OpenRouterClient(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Model $model tool execution error: ${e.message}")
                 lastException = e
+                val code = extractHttpCode(e)
+                if (code == 401 || code == 402) {
+                    break
+                }
             }
         }
 
@@ -396,41 +469,7 @@ class OpenRouterClient(private val context: Context) {
         }
 
         val fullResponse = httpClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful) {
-                val err = response.body?.string() ?: ""
-                throw RuntimeException("Final stream error HTTP ${response.code}: $err")
-            }
-
-            val stream = response.body?.byteStream() ?: throw RuntimeException("Null response stream")
-            val reader = BufferedReader(InputStreamReader(stream))
-            val accumulator = StringBuilder()
-
-            try {
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val current = line ?: break
-                    if (current.startsWith("data: ")) {
-                        val data = current.removePrefix("data: ").trim()
-                        if (data == "[DONE]") break
-                        try {
-                            val json = JsonParser.parseString(data).asJsonObject
-                            val choices = json.getAsJsonArray("choices")
-                            if (choices != null && choices.size() > 0) {
-                                val delta = choices[0].asJsonObject.getAsJsonObject("delta")
-                                if (delta != null && delta.has("content") && !delta.get("content").isJsonNull) {
-                                    val token = delta.get("content").asString
-                                    accumulator.append(token)
-                                    callback.onToken(token)
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                }
-            } finally {
-                try { reader.close() } catch (_: Exception) {}
-            }
-
-            accumulator.toString().trim()
+            consumeSseResponse(response, callback, "Final stream error ")
         }
         if (fullResponse.isNotBlank()) {
             callback.onComplete(fullResponse)
@@ -438,6 +477,42 @@ class OpenRouterClient(private val context: Context) {
         }
 
         throw RuntimeException("Empty final completion response from model $model")
+    }
+
+    private fun consumeSseResponse(
+        response: okhttp3.Response,
+        callback: ChatStreamCallback,
+        errorPrefix: String = ""
+    ): String {
+        if (!response.isSuccessful) {
+            val err = response.body?.string() ?: ""
+            throw RuntimeException("${errorPrefix}HTTP ${response.code}: $err")
+        }
+        val stream = response.body?.byteStream() ?: throw RuntimeException("Null response stream")
+        val accumulator = StringBuilder()
+        BufferedReader(InputStreamReader(stream)).use { reader ->
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+                val current = line ?: break
+                if (current.startsWith("data: ")) {
+                    val data = current.removePrefix("data: ").trim()
+                    if (data == "[DONE]") break
+                    try {
+                        val json = JsonParser.parseString(data).asJsonObject
+                        val choices = json.getAsJsonArray("choices")
+                        if (choices != null && choices.size() > 0) {
+                            val delta = choices[0].asJsonObject.getAsJsonObject("delta")
+                            if (delta != null && delta.has("content") && !delta.get("content").isJsonNull) {
+                                val token = delta.get("content").asString
+                                accumulator.append(token)
+                                callback.onToken(token)
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+        return accumulator.toString().trim()
     }
 
     private suspend fun executeChatStream(
@@ -450,43 +525,7 @@ class OpenRouterClient(private val context: Context) {
         prompt: String,
         callback: ChatStreamCallback
     ): String = withContext(Dispatchers.IO) {
-        val messagesArray = JsonArray()
-
-        // 1. System Prompt
-        if (systemPrompt.isNotBlank()) {
-            messagesArray.add(JsonObject().apply {
-                addProperty("role", "system")
-                addProperty("content", systemPrompt)
-            })
-        }
-
-        // 2. Prior History (last 8 turns for speed)
-        val recentHistory = history.takeLast(8)
-        for (msg in recentHistory) {
-            val role = when (msg.role) {
-                MessageRole.USER -> "user"
-                MessageRole.ASSISTANT -> "assistant"
-                MessageRole.TOOL -> "assistant"
-            }
-            if (msg.text.isNotBlank()) {
-                val formattedContent = if (msg.role == MessageRole.TOOL) {
-                    val toolTag = if (!msg.toolName.isNullOrBlank()) "[Tool Result: ${msg.toolName}] " else "[Tool Result] "
-                    "$toolTag${msg.text}"
-                } else {
-                    msg.text
-                }
-                messagesArray.add(JsonObject().apply {
-                    addProperty("role", role)
-                    addProperty("content", formattedContent)
-                })
-            }
-        }
-
-        // 3. User Turn
-        messagesArray.add(JsonObject().apply {
-            addProperty("role", "user")
-            addProperty("content", prompt)
-        })
+        val messagesArray = buildMessagesArray(systemPrompt, history, prompt)
 
         var lastException: Exception? = null
 
@@ -512,43 +551,9 @@ class OpenRouterClient(private val context: Context) {
 
             try {
                 Log.i(TAG, "Streaming from model: $model at $url...")
-                val response = httpClient.newCall(reqBuilder.build()).execute()
-                if (!response.isSuccessful) {
-                    val err = response.body?.string() ?: ""
-                    Log.w(TAG, "Model $model returned HTTP ${response.code}: $err")
-                    continue
+                val fullResponse = httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    consumeSseResponse(response, callback)
                 }
-
-                val stream = response.body?.byteStream() ?: continue
-                val reader = BufferedReader(InputStreamReader(stream))
-                val accumulator = StringBuilder()
-
-                try {
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val current = line ?: break
-                        if (current.startsWith("data: ")) {
-                            val data = current.removePrefix("data: ").trim()
-                            if (data == "[DONE]") break
-                            try {
-                                val json = JsonParser.parseString(data).asJsonObject
-                                val choices = json.getAsJsonArray("choices")
-                                if (choices != null && choices.size() > 0) {
-                                    val delta = choices[0].asJsonObject.getAsJsonObject("delta")
-                                    if (delta != null && delta.has("content") && !delta.get("content").isJsonNull) {
-                                        val token = delta.get("content").asString
-                                        accumulator.append(token)
-                                        callback.onToken(token)
-                                    }
-                                }
-                            } catch (_: Exception) {}
-                        }
-                    }
-                } finally {
-                    try { reader.close() } catch (_: Exception) {}
-                }
-
-                val fullResponse = accumulator.toString().trim()
                 if (fullResponse.isNotBlank()) {
                     Log.i(TAG, "Fast LLM completed successfully (${fullResponse.length} chars)")
                     callback.onComplete(fullResponse)
@@ -557,6 +562,10 @@ class OpenRouterClient(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Fast LLM model $model error: ${e.message}")
                 lastException = e
+                val code = extractHttpCode(e)
+                if (code == 401 || code == 402) {
+                    break
+                }
             }
         }
 

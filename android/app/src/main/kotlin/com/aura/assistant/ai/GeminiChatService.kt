@@ -1,5 +1,8 @@
 package com.aura.assistant.ai
 
+import com.aura.assistant.execution.LocalCommandPlan
+import com.aura.assistant.execution.LocalStep
+
 import android.content.Context
 import android.util.Log
 import com.aura.assistant.config.Secrets
@@ -63,6 +66,7 @@ class GeminiChatService(private val context: Context) {
         .build()
 
     @Volatile private var cachedSystemInstruction: JsonObject? = null
+    @Volatile private var cachedAllowedToolsKey: Set<String>? = null
     @Volatile private var lastSystemInstructionTime: Long = 0L
     @Volatile private var lastPromptText: String? = null
     @Volatile private var lastPromptTime: Long = 0L
@@ -253,13 +257,18 @@ class GeminiChatService(private val context: Context) {
         val hasPendingToolTurn = history.takeLast(4).any {
             it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
         }
-        val toolsForTurn = IshaToolRouter.routeToolsForPrompt(
+        val routedToolNames = IshaToolRouter.resolveToolNamesForPrompt(
             prompt = promptToSend,
             hasImage = effectiveImageBytes != null,
             hasPendingToolTurn = hasPendingToolTurn,
             recentTools = recentToolNames,
             recentUserPrompts = recentUserPrompts
         )
+        val toolsForTurn = if (routedToolNames.isNotEmpty()) {
+            IshaToolRegistry.getSpecificToolDeclarations(routedToolNames)
+        } else {
+            null
+        }
 
         val canUseFastLlm = hasFastLlmKey && effectiveImageBytes == null
 
@@ -271,7 +280,12 @@ class GeminiChatService(private val context: Context) {
                 } else {
                     null
                 }
-                val sysPrompt = AuraMemoryManager.buildSystemPrompt(context, isVoiceMode = false)
+                val sysPrompt = AuraMemoryManager.buildSystemPrompt(
+                    context = context,
+                    isVoiceMode = false,
+                    compactForFastLlm = true,
+                    allowedTools = routedToolNames
+                )
                 val completedText = openRouterClient.streamChatWithTools(
                     systemPrompt = sysPrompt,
                     history = history,
@@ -292,7 +306,13 @@ class GeminiChatService(private val context: Context) {
         }
 
         val apiKey = Secrets.getActiveGeminiKey(context)
-        val requestBodyJson = buildRequestBody(history, promptToSend, effectiveImageBytes)
+        val requestBodyJson = buildRequestBody(
+            history = history,
+            newPrompt = promptToSend,
+            imageBytes = effectiveImageBytes,
+            preResolvedToolNames = routedToolNames,
+            preRoutedDeclarations = toolsForTurn
+        )
         val bodyStr = requestBodyJson.toString()
 
         var lastErrorMsg = "Gemini API Error"
@@ -447,7 +467,12 @@ class GeminiChatService(private val context: Context) {
             } else {
                 null
             }
-            val sysPrompt = AuraMemoryManager.buildSystemPrompt(context, isVoiceMode = false)
+            val sysPrompt = AuraMemoryManager.buildSystemPrompt(
+                context = context,
+                isVoiceMode = false,
+                compactForFastLlm = true,
+                allowedTools = routedToolNames
+            )
             val completedText = openRouterClient.streamChatWithTools(
                 systemPrompt = sysPrompt,
                 history = history,
@@ -567,13 +592,21 @@ class GeminiChatService(private val context: Context) {
 
             add("contents", contents)
 
-            // Include tool declarations so model has schema context
-            // Prune to executed tools schema (<1KB) for instant confirmation turn unless multi-step chained intent or follow-up tool needed
+            // Include tool declarations so model has schema context:
+            // Stay within the union of executed tools + routed prompt tools + follow-up handoff tools instead of dumping all 112 tools.
             val executedNames = executedTools.map { it.first }.toSet()
-            val needsFollowUpTools = executedNames.any { it in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "read_notifications") }
-            val hasChainedIntent = needsFollowUpTools || originalPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || originalPrompt.contains(",")
-            val declarations = if (hasChainedIntent) {
-                IshaToolRegistry.getGeminiToolDeclarations()
+            val needsFollowUpTools = executedNames.any {
+                it in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "read_notifications")
+            }
+            val declarations = if (needsFollowUpTools || originalPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || originalPrompt.contains(",")) {
+                val followUpSet = mutableSetOf<String>().apply {
+                    addAll(executedNames)
+                    addAll(IshaToolRouter.resolveToolNamesForPrompt(originalPrompt, recentTools = executedNames.toList()))
+                    if (needsFollowUpTools) {
+                        addAll(setOf("send_whatsapp", "send_whatsapp_media", "share_media", "stop_continuous_chat", "read_screen_text"))
+                    }
+                }
+                IshaToolRegistry.getSpecificToolDeclarations(followUpSet)
             } else {
                 IshaToolRegistry.getSpecificToolDeclarations(executedNames)
             }
@@ -752,20 +785,43 @@ class GeminiChatService(private val context: Context) {
     private fun buildRequestBody(
         history: List<ChatMessage>,
         newPrompt: String,
-        imageBytes: ByteArray? = null
+        imageBytes: ByteArray? = null,
+        preResolvedToolNames: Set<String>? = null,
+        preRoutedDeclarations: JsonArray? = null
     ): JsonObject {
         val root = JsonObject()
 
-        // 1. System Instruction (Persona & Tool Guidance)
-        root.add("system_instruction", createSystemInstruction())
+        val hasAttachedImage = imageBytes != null && imageBytes.isNotEmpty()
+        val resolvedToolNames = preResolvedToolNames ?: run {
+            val recentToolNames = history.takeLast(8).mapNotNull { it.toolName }.filter { it.isNotBlank() }
+            val recentUserPrompts = history.takeLast(8).filter { it.role == MessageRole.USER }.map { it.text }
+            val hasPendingToolTurn = history.takeLast(4).any {
+                it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
+            }
+            IshaToolRouter.resolveToolNamesForPrompt(
+                prompt = newPrompt,
+                hasImage = hasAttachedImage,
+                hasPendingToolTurn = hasPendingToolTurn,
+                recentTools = recentToolNames,
+                recentUserPrompts = recentUserPrompts
+            )
+        }
+        val routedDeclarations = preRoutedDeclarations ?: if (resolvedToolNames.isNotEmpty()) {
+            IshaToolRegistry.getSpecificToolDeclarations(resolvedToolNames)
+        } else {
+            null
+        }
+
+        // 1. System Instruction (Persona & Tool Guidance, dynamically scoped to routed tools)
+        root.add("system_instruction", createSystemInstruction(resolvedToolNames))
 
         // 2. Contents Array
         val contents = createHistoryContents(history)
         val userTurn = JsonObject().apply {
             addProperty("role", "user")
             val parts = JsonArray().apply {
-                if (imageBytes != null && imageBytes.isNotEmpty()) {
-                    val mime = detectMimeType(imageBytes)
+                if (hasAttachedImage) {
+                    val mime = detectMimeType(imageBytes!!)
                     val inlineData = JsonObject().apply {
                         addProperty("mime_type", mime)
                         addProperty("data", android.util.Base64.encodeToString(imageBytes, android.util.Base64.NO_WRAP))
@@ -784,23 +840,6 @@ class GeminiChatService(private val context: Context) {
         root.add("contents", contents)
 
         Log.i(TAG, "buildRequestBody: prompt='$newPrompt', historySize=${history.size}, totalTurns=${contents.size()}")
-
-        // 3. Systematic Domain-Based Intent Tool Pruning (IshaToolRouter):
-        // Pure conversation ("Hi", "Hello", "Kaise ho") & direct screen perception ➔ 0 tools (<1KB payload, <1s TTFT)!
-        // Specific domains (Media, Hardware, Social, Calls) ➔ Only that domain's 2-5 tools.
-        // ⚡ History-aware tool checking — preserves tools across multi-turn follow-ups
-        val recentToolNames = history.takeLast(8).mapNotNull { it.toolName }.filter { it.isNotBlank() }
-        val recentUserPrompts = history.takeLast(8).filter { it.role == MessageRole.USER }.map { it.text }
-        val hasPendingToolTurn = history.takeLast(4).any {
-            it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
-        }
-        val routedDeclarations = IshaToolRouter.routeToolsForPrompt(
-            prompt = newPrompt,
-            hasImage = (imageBytes != null && imageBytes.isNotEmpty()),
-            hasPendingToolTurn = hasPendingToolTurn,
-            recentTools = recentToolNames,
-            recentUserPrompts = recentUserPrompts
-        )
 
         if (routedDeclarations != null && routedDeclarations.size() > 0) {
             val tools = JsonArray().apply {
@@ -866,26 +905,35 @@ class GeminiChatService(private val context: Context) {
 
     fun invalidateSystemInstructionCache() {
         cachedSystemInstruction = null
+        cachedAllowedToolsKey = null
         lastSystemInstructionTime = 0L
     }
 
-    private fun createSystemInstruction(): JsonObject {
+    private fun createSystemInstruction(allowedTools: Set<String>? = null): JsonObject {
         val now = System.currentTimeMillis()
         val cached = cachedSystemInstruction
-        // ⚡ 45s cache: buildSystemPrompt() triggers 4+ DB/SharedPrefs reads — cache aggressively
-        if (cached != null && (now - lastSystemInstructionTime) < 45_000L) {
+        // ⚡ 45s cache: reuse when same routed tool set and window are still valid
+        if (cached != null && cachedAllowedToolsKey == allowedTools && (now - lastSystemInstructionTime) < 45_000L) {
             return cached
         }
         val newInstruction = JsonObject().apply {
             val parts = JsonArray().apply {
                 val part = JsonObject().apply {
-                    addProperty("text", AuraMemoryManager.buildSystemPrompt(context, isVoiceMode = false))
+                    addProperty(
+                        "text",
+                        AuraMemoryManager.buildSystemPrompt(
+                            context = context,
+                            isVoiceMode = false,
+                            allowedTools = allowedTools
+                        )
+                    )
                 }
                 add(part)
             }
             add("parts", parts)
         }
         cachedSystemInstruction = newInstruction
+        cachedAllowedToolsKey = allowedTools
         lastSystemInstructionTime = now
         return newInstruction
     }
@@ -902,113 +950,28 @@ class GeminiChatService(private val context: Context) {
 
         if (validCalls.isEmpty()) return@coroutineScope emptyList()
 
-        val requiresSequential = validCalls.size <= 1 || validCalls.any { (name, _) -> SCREEN_INTERACTIVE_TOOLS.contains(name) }
+        val steps = validCalls.map { (name, args) -> LocalStep(name, args) }
+        LocalCommandPlan.run(steps) { step ->
+            withContext(Dispatchers.Main) { callback.onToolStart(step.name, step.arguments.toString()) }
+            com.aura.assistant.execution.ExecutionEngine.executeTool(context, step.name, step.arguments, this)
+                .also { result ->
+                    withContext(Dispatchers.Main) {
+                        callback.onToolExecution(step.name, step.arguments.toString(), formatToolResultSummary(result))
+                    }
+                }
+        }.map { (step, result) -> Triple(step.name, step.arguments, result) }
+    }
 
-        if (requiresSequential) {
-            val results = mutableListOf<Triple<String, JsonObject, JsonObject>>()
-            for ((fnName, fnArgs) in validCalls) {
-                Log.i(TAG, "Executing tool sequentially: $fnName with args: $fnArgs")
-                withContext(Dispatchers.Main) {
-                    callback.onToolStart(toolName = fnName, args = fnArgs.toString())
-                }
-                val toolResult = com.aura.assistant.execution.ExecutionEngine.executeTool(context, fnName, fnArgs, this)
-                val status = toolResult.get("status")?.asString ?: "success"
-                val rawMsg = toolResult.get("message")?.asString ?: status
-                val resultSummary = if ((status == "error" || status == "failed") && !rawMsg.startsWith("Failed", ignoreCase = true) && !rawMsg.startsWith("Error", ignoreCase = true)) {
-                    "Failed: $rawMsg"
-                } else {
-                    rawMsg
-                }
-                withContext(Dispatchers.Main) {
-                    callback.onToolExecution(toolName = fnName, args = fnArgs.toString(), result = resultSummary)
-                }
-
-                // Verify and record to Experience Database asynchronously in background
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val evidence = com.aura.assistant.execution.ExecutionVerifier.verify(context, fnName, fnArgs, toolResult)
-                        val record = com.aura.assistant.memory.ExperienceRecord(
-                            id = java.util.UUID.randomUUID().toString(),
-                            taskId = "turn_" + System.currentTimeMillis(),
-                            normalizedIntent = fnName,
-                            userInput = fnArgs.toString(),
-                            entities = fnArgs.toString(),
-                            deviceProfile = android.os.Build.MODEL,
-                            appPackage = context.packageName,
-                            screenContext = null,
-                            strategy = "sequential_gemini_call",
-                            tool = fnName,
-                            arguments = fnArgs.toString(),
-                            executionStatus = if (evidence.verified) "SUCCESS" else "FAILED",
-                            verificationStatus = if (evidence.verified) "VERIFIED_SUCCESS" else "VERIFIED_FAILURE",
-                            failureReason = if (!evidence.verified) evidence.observedState else null,
-                            recoveryAction = null,
-                            latencyMs = 0L,
-                            userFeedback = null,
-                            timestamp = System.currentTimeMillis()
-                        )
-                        AuraExperienceDatabase.getInstance(context).recordExecution(record)
-                    } catch (_: Exception) {}
-                }
-
-                results.add(Triple(fnName, fnArgs, toolResult))
-            }
-            results
+    private fun formatToolResultSummary(toolResult: JsonObject): String {
+        val status = toolResult.get("status")?.asString ?: "success"
+        val rawMsg = toolResult.get("message")?.asString ?: status
+        return if ((status == "error" || status == "failed") &&
+            !rawMsg.startsWith("Failed", ignoreCase = true) &&
+            !rawMsg.startsWith("Error", ignoreCase = true)
+        ) {
+            "Failed: $rawMsg"
         } else {
-            Log.i(TAG, "Executing ${validCalls.size} independent tools in parallel!")
-            val callbackMutex = Mutex()
-            validCalls.map { (fnName, fnArgs) ->
-                async(Dispatchers.IO) {
-                    callbackMutex.withLock {
-                        withContext(Dispatchers.Main) {
-                            callback.onToolStart(toolName = fnName, args = fnArgs.toString())
-                        }
-                    }
-                    val toolResult = com.aura.assistant.execution.ExecutionEngine.executeTool(context, fnName, fnArgs, this)
-                    val status = toolResult.get("status")?.asString ?: "success"
-                    val rawMsg = toolResult.get("message")?.asString ?: status
-                    val resultSummary = if ((status == "error" || status == "failed") && !rawMsg.startsWith("Failed", ignoreCase = true) && !rawMsg.startsWith("Error", ignoreCase = true)) {
-                        "Failed: $rawMsg"
-                    } else {
-                        rawMsg
-                    }
-                    callbackMutex.withLock {
-                        withContext(Dispatchers.Main) {
-                            callback.onToolExecution(toolName = fnName, args = fnArgs.toString(), result = resultSummary)
-                        }
-                    }
-
-                    // Verify and record to Experience Database asynchronously in background
-                    CoroutineScope(Dispatchers.IO).launch {
-                        try {
-                            val evidence = com.aura.assistant.execution.ExecutionVerifier.verify(context, fnName, fnArgs, toolResult)
-                            val record = com.aura.assistant.memory.ExperienceRecord(
-                                id = java.util.UUID.randomUUID().toString(),
-                                taskId = "turn_" + System.currentTimeMillis(),
-                                normalizedIntent = fnName,
-                                userInput = fnArgs.toString(),
-                                entities = fnArgs.toString(),
-                                deviceProfile = android.os.Build.MODEL,
-                                appPackage = context.packageName,
-                                screenContext = null,
-                                strategy = "parallel_gemini_call",
-                                tool = fnName,
-                                arguments = fnArgs.toString(),
-                                executionStatus = if (evidence.verified) "SUCCESS" else "FAILED",
-                                verificationStatus = if (evidence.verified) "VERIFIED_SUCCESS" else "VERIFIED_FAILURE",
-                                failureReason = if (!evidence.verified) evidence.observedState else null,
-                                recoveryAction = null,
-                                latencyMs = 0L,
-                                userFeedback = null,
-                                timestamp = System.currentTimeMillis()
-                            )
-                            AuraExperienceDatabase.getInstance(context).recordExecution(record)
-                        } catch (_: Exception) {}
-                    }
-
-                    Triple(fnName, fnArgs, toolResult)
-                }
-            }.awaitAll()
+            rawMsg
         }
     }
 
@@ -1031,45 +994,10 @@ class GeminiChatService(private val context: Context) {
 
         val status = toolResult.get("status")?.asString ?: "success"
         val rawMsg = toolResult.get("message")?.asString ?: status
-        val resultSummary = if ((status == "error" || status == "failed") &&
-            !rawMsg.startsWith("Failed", ignoreCase = true) &&
-            !rawMsg.startsWith("Error", ignoreCase = true)
-        ) {
-            "Failed: $rawMsg"
-        } else {
-            rawMsg
-        }
+        val resultSummary = formatToolResultSummary(toolResult)
 
         withContext(Dispatchers.Main) {
             callback.onToolExecution(toolName = toolName, args = toolArgs.toString(), result = resultSummary)
-        }
-
-        // Asynchronously record to experience DB for self-learning
-        serviceScope.launch {
-            try {
-                val evidence = com.aura.assistant.execution.ExecutionVerifier.verify(context, toolName, toolArgs, toolResult)
-                val record = com.aura.assistant.memory.ExperienceRecord(
-                    id = java.util.UUID.randomUUID().toString(),
-                    taskId = "fast_llm_" + System.currentTimeMillis(),
-                    normalizedIntent = toolName,
-                    userInput = toolArgs.toString(),
-                    entities = toolArgs.toString(),
-                    deviceProfile = android.os.Build.MODEL,
-                    appPackage = context.packageName,
-                    screenContext = null,
-                    strategy = "fast_llm_tool_call",
-                    tool = toolName,
-                    arguments = toolArgs.toString(),
-                    executionStatus = if (evidence.verified) "SUCCESS" else "FAILED",
-                    verificationStatus = if (evidence.verified) "VERIFIED_SUCCESS" else "VERIFIED_FAILURE",
-                    failureReason = if (!evidence.verified) evidence.observedState else null,
-                    recoveryAction = null,
-                    latencyMs = 0L,
-                    userFeedback = null,
-                    timestamp = System.currentTimeMillis()
-                )
-                AuraExperienceDatabase.getInstance(context).recordExecution(record)
-            } catch (_: Exception) {}
         }
 
         val outputObj = if (toolResult.isJsonObject) toolResult.asJsonObject.deepCopy() else JsonObject()

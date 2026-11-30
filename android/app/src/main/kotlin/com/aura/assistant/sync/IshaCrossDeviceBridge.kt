@@ -1,927 +1,598 @@
 package com.aura.assistant.sync
 
+import android.app.Activity
 import android.app.KeyguardManager
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
-import android.util.Log
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.content.ComponentName
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import com.aura.assistant.IshaAccessibilityService
 import com.aura.assistant.auth.IshaAuthManager
-import com.aura.assistant.brain.OfflineReflexEngine
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.SetOptions
-import kotlinx.coroutines.CoroutineExceptionHandler
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.Date
 import java.util.UUID
-import kotlin.coroutines.resume
 
-/**
- * Cross-Device Command Payload representation.
- */
-data class RemoteCommand(
-    val commandId: String = UUID.randomUUID().toString(),
-    val senderDeviceId: String = "",
-    val senderDeviceName: String = "",
-    val targetDeviceId: String = "",
-    val action: String = "",
-    val params: Map<String, Any> = emptyMap(),
-    val rawPrompt: String = "",
-    val status: String = "PENDING", // PENDING, EXECUTING, COMPLETED, FAILED
-    val result: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
+data class RemoteExecutionResult(val success: Boolean, val targetDeviceName: String, val message: String)
 
-data class RemoteExecutionResult(
-    val success: Boolean,
-    val targetDeviceName: String,
-    val message: String
-)
-
-/**
- * High-performance Cross-Device Orchestration Engine for ISHA.
- *
- * Capabilities:
- *  1. Remote Command Dispatcher (Phone A -> Phone B):
- *     - "Phone B par WhatsApp open karo"
- *     - "Phone B par flashlight jalao"
- *     - "Phone A ka text copy karke Phone B par WhatsApp par Rahul ko bhej do"
- *  2. Inbox Listener:
- *     - Listens in real-time for commands targeted at THIS device.
- *     - Automatically executes via Accessibility Service, Offline Reflex, or System Intents.
- *     - Reports completion status back to the initiating device.
- *  3. Shared Cloud Clipboard:
- *     - Universal copy/paste bridge across all devices linked to the user account.
- */
 object IshaCrossDeviceBridge {
+    private const val KEY = "isha_paired_commands_v2"
+    private const val EXPIRY_MS = 300_000L
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val runner = Mutex()
+    private var inbox: ListenerRegistration? = null
+    private var initialized = false
+    private val myId get() = IshaDeviceRegistry.getDeviceId()
+    private val uid get() = FirebaseAuth.getInstance().currentUser?.takeUnless { it.isAnonymous }?.uid
+        ?.takeIf { it == IshaAuthManager.sessionState.value.uid }
+    private val db get() = FirebaseFirestore.getInstance()
+    private val _activity = MutableStateFlow<List<String>>(emptyList())
+    val activity = _activity.asStateFlow()
+    private var outgoing: ListenerRegistration? = null
+    private val latestResults = linkedMapOf<String, String>()
+    private val lockedTargets = linkedMapOf<String, Pair<String, Long>>()
 
-    private const val TAG = "IshaCrossDeviceBridge"
-    private var inboxListener: ListenerRegistration? = null
-    private val scope = CoroutineScope(
-        Dispatchers.IO + SupervisorJob() +
-        CoroutineExceptionHandler { _, e ->
-            Log.e(TAG, "Unhandled error in cross-device coroutine — scope remains alive", e)
+    private fun layout(account: String) = db.collection("pairedAccounts").document(account)
+    private fun device(account: String, id: String) = layout(account).collection("installations").document(id)
+    private fun inbox(account: String, id: String) = device(account, id).collection("commands")
+    private fun approvals(account: String, from: String, to: String) =
+        device(account, from).collection("approvals").document(to)
+    private fun prefs(context: Context) = context.getSharedPreferences(KEY, Context.MODE_PRIVATE)
+    private fun trustKey(account: String, peer: String) = "peer:$account:$peer"
+
+    private fun encode(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    private fun decode(value: String) = Base64.decode(value, Base64.NO_WRAP)
+    private fun fingerprint(key: String) = MessageDigest.getInstance("SHA-256").digest(decode(key))
+        .joinToString("") { "%02X".format(it.toInt() and 255) }
+
+    @Synchronized
+    private fun keystore(): KeyStore {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (!store.containsAlias(KEY)) {
+            KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+                initialize(KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256).build())
+                generateKeyPair()
+            }
         }
-    )
-    private var isListening = false
-    @Volatile private var isInitialized = false
-    private var reconnectAttempts = 0
-    private var reconnectJob: kotlinx.coroutines.Job? = null
-    @Volatile private var currentListenedUid: String? = null
+        return store
+    }
 
-    val ACTIONS_EXEMPT_FROM_UNLOCK: Set<String> = setOf(
-        "toggle_flashlight", "flashlight", "torch", "turn_on_flashlight", "turn_off_flashlight",
-        "battery", "battery_status", "get_battery", "get_battery_status", "set_volume", "volume", "lock_device",
-        "play_siren", "sound_siren", "siren", "emergency_siren", "find_phone", "stop_siren", "silence_siren",
-        "get_current_time", "time", "clock"
-    )
+    private fun publicKey() = encode(keystore().getCertificate(KEY).publicKey.encoded)
+    private fun sign(payload: String) = encode(Signature.getInstance("SHA256withECDSA").run {
+        initSign(keystore().getKey(KEY, null) as java.security.PrivateKey)
+        update(payload.toByteArray(Charsets.UTF_8))
+        sign()
+    })
+    private fun verify(key: String, payload: String, signature: String) = runCatching {
+        Signature.getInstance("SHA256withECDSA").run {
+            initVerify(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decode(key))))
+            update(payload.toByteArray(Charsets.UTF_8))
+            verify(decode(signature))
+        }
+    }.getOrDefault(false)
 
-    /**
-     * Initializes the bridge and starts listening for commands sent to THIS device.
-     */
+    fun ownFingerprint(): String = fingerprint(publicKey())
+    fun isApprovedLocally(context: Context, id: String) =
+        uid?.let { prefs(context).contains(trustKey(it, id)) } == true
+
+    fun allowsAppLaunch(context: Context, peer: String): Boolean =
+        uid?.let { prefs(context).getBoolean("apps:$it:$peer", false) } == true
+
+    fun setAllowsAppLaunch(context: Context, peer: String, enabled: Boolean) {
+        val account = uid ?: return
+        if (isApprovedLocally(context, peer)) prefs(context).edit().putBoolean("apps:$account:$peer", enabled).apply()
+    }
+
+    private fun approvalPayload(account: String, from: String, to: String, fromKey: String, toKey: String, nonce: String) =
+        JSONArray(listOf(account, from, to, fromKey, toKey, nonce)).toString()
+
+    suspend fun approve(context: Context, peer: String, peerFingerprint: String) = withContext(Dispatchers.IO) {
+        val account = checkNotNull(uid) { "Sign in to Firebase on both phones." }
+        require(peer != myId)
+        val peerKey = checkNotNull(device(account, peer).get(Source.SERVER).await().getString("key")) {
+            "Open Paired Devices on the other phone first."
+        }
+        require(fingerprint(peerKey) == peerFingerprint.filterNot(Char::isWhitespace).uppercase()) {
+            "The fingerprint does not match the other phone."
+        }
+        val nonce = UUID.randomUUID().toString()
+        approvals(account, myId, peer).set(mapOf(
+            "nonce" to nonce,
+            "signature" to sign(approvalPayload(account, myId, peer, publicKey(), peerKey, nonce))
+        )).await()
+        check(prefs(context).edit().putString(trustKey(account, peer), peerKey).commit())
+    }
+
+    suspend fun unpair(context: Context, peer: String) = withContext(Dispatchers.IO) {
+        val account = checkNotNull(uid)
+        prefs(context).edit().remove(trustKey(account, peer)).remove("apps:$account:$peer").apply()
+        approvals(account, myId, peer).delete().await()
+    }
+
+    // Both approvals are required. A changed approval invalidates previously queued commands.
+    private suspend fun pairing(context: Context, account: String, peer: String): Pair<String, String>? {
+        val own = publicKey()
+        val other = prefs(context).getString(trustKey(account, peer), null) ?: return null
+        val local = approvals(account, myId, peer).get(Source.SERVER).await()
+        val remote = approvals(account, peer, myId).get(Source.SERVER).await()
+        val localNonce = local.getString("nonce") ?: return null
+        val remoteNonce = remote.getString("nonce") ?: return null
+        if (!verify(own, approvalPayload(account, myId, peer, own, other, localNonce), local.getString("signature").orEmpty()) ||
+            !verify(other, approvalPayload(account, peer, myId, other, own, remoteNonce), remote.getString("signature").orEmpty())) {
+            return null
+        }
+        return other to listOf(localNonce, remoteNonce).sorted().joinToString("/")
+    }
+
+    @Synchronized
     fun init(context: Context) {
-        if (isInitialized) return
-        isInitialized = true
+        if (initialized) return
+        initialized = true
         val app = context.applicationContext
+        app.getSharedPreferences("cross_device_creds", Context.MODE_PRIVATE).edit().clear().apply()
+        com.aura.assistant.ai.IshaMemoryManager.clearDeviceCredentials(app)
         IshaAuthManager.init(app)
         IshaDeviceRegistry.init(app)
-        startInboxListener(app)
-
+        val unlocked = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = resumeUnlocked(app)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            app, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         scope.launch {
-            IshaAuthManager.sessionState.collect { user ->
-                if (user.isLoggedIn && user.uid.isNotBlank() && user.provider != "GUEST" && !user.uid.startsWith("guest")) {
-                    if (currentListenedUid != user.uid || !isListening) {
-                        reconnectAttempts = 0
-                        reconnectJob?.cancel()
-                        isListening = false
-                        startInboxListener(app)
-                    }
-                } else {
-                    reconnectJob?.cancel()
-                    inboxListener?.remove()
-                    inboxListener = null
-                    isListening = false
-                    currentListenedUid = null
-                }
-            }
+            FirebaseAuth.getInstance().addAuthStateListener { startInboxListener(app) }
+            IshaAuthManager.sessionState.collect { startInboxListener(app) }
         }
     }
 
-    /**
-     * Subscribes to `users/{userId}/devices/{myDeviceId}/inbox` for pending tasks.
-     */
     fun startInboxListener(context: Context) {
         val app = context.applicationContext
-        IshaAuthManager.init(app)
-        IshaDeviceRegistry.init(app)
-
-        val session = IshaAuthManager.sessionState.value
-        val userId = session.uid
-        if (!session.isLoggedIn || userId.isBlank() || session.provider == "GUEST" || userId.startsWith("guest")) {
-            Log.d(TAG, "Skipping cross-device inbox listener: guest or unauthenticated session")
-            return
-        }
-
-        val myDeviceId = IshaDeviceRegistry.getDeviceId()
-        if (myDeviceId.isBlank()) {
-            Log.w(TAG, "Cannot start inbox listener: deviceId not generated")
-            return
-        }
-
-        if (isListening && currentListenedUid == userId) return
-
-        try {
-            reconnectJob?.cancel()
-            inboxListener?.remove()
-            val firestore = FirebaseFirestore.getInstance()
-
-            inboxListener = firestore.collection("users")
-                .document(userId)
-                .collection("devices")
-                .document(myDeviceId)
-                .collection("inbox")
-                .whereEqualTo("status", "PENDING")
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        inboxListener?.remove()
-                        inboxListener = null
-                        isListening = false
-
-                        val code = error.code
-                        if (code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                            code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAUTHENTICATED) {
-                            Log.w(TAG, "Inbox listener stopped ($code): ${error.message}. Waiting for auth/permission change instead of spinning.")
-                            return@addSnapshotListener
-                        }
-
-                        reconnectAttempts++
-                        val backoffMs = when {
-                            reconnectAttempts <= 1 -> 5_000L
-                            reconnectAttempts == 2 -> 15_000L
-                            reconnectAttempts == 3 -> 45_000L
-                            else -> 120_000L
-                        }
-                        Log.w(TAG, "Inbox listener error ($code): ${error.message} — scheduling reconnect #${reconnectAttempts} in ${backoffMs / 1000}s")
-                        reconnectJob?.cancel()
-                        reconnectJob = scope.launch {
-                            kotlinx.coroutines.delay(backoffMs)
-                            startInboxListener(app)
-                        }
-                        return@addSnapshotListener
+        Handler(Looper.getMainLooper()).post {
+            val account = uid
+            if (account == listeningAccount && inbox != null) return@post
+            inbox?.remove()
+            outgoing?.remove()
+            inbox = null
+            listeningAccount = account
+            synchronized(latestResults) { latestResults.clear(); lockedTargets.clear(); _activity.value = emptyList() }
+            if (account == null || myId.isBlank()) return@post
+            scope.launch {
+                runCatching { device(account, myId).set(mapOf("key" to publicKey())).await() }
+            }
+            inbox = inbox(account, myId).whereIn("status", listOf("PENDING", "LOCKED"))
+                .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, _ ->
+                    if (snapshot != null && !snapshot.metadata.isFromCache) {
+                        snapshot.documents.filterNot { it.metadata.hasPendingWrites() }.forEach { enqueue(app, account, it) }
                     }
-
-                    reconnectAttempts = 0
-                    if (snapshot != null && !snapshot.isEmpty) {
-                        for (doc in snapshot.documents) {
-                            val cmdId = doc.getString("commandId") ?: doc.id
-                            val senderName = doc.getString("senderDeviceName") ?: "Remote Device"
-                            val action = doc.getString("action") ?: ""
-                            val rawPrompt = doc.getString("rawPrompt") ?: ""
-                            val params = (doc.get("params") as? Map<*, *>)?.mapKeys { it.key.toString() }?.mapValues { it.value ?: "" } ?: emptyMap()
-
-                            Log.i(TAG, "Incoming remote command: [$action] from $senderName (ID: $cmdId)")
-                            executeIncomingCommand(context, userId, myDeviceId, cmdId, senderName, action, params, rawPrompt)
+                }
+            outgoing = layout(account).collection("sent").whereEqualTo("source", myId)
+                .addSnapshotListener { snapshot, _ ->
+                    snapshot?.documents?.forEach { sent ->
+                        val target = sent.getString("target") ?: return@forEach
+                        scope.launch {
+                            runCatching {
+                                val command = inbox(account, target).document(sent.id).get(Source.SERVER).await()
+                                if (uid == account) showResult(command, sent.getString("label").orEmpty())
+                            }
                         }
                     }
                 }
-            currentListenedUid = userId
-            isListening = true
-            Log.i(TAG, "Started cross-device inbox listener for device: $myDeviceId (User: $userId)")
-        } catch (e: Exception) {
-            isListening = false
-            reconnectAttempts++
-            val backoffMs = minOf(5_000L * reconnectAttempts, 120_000L)
-            Log.w(TAG, "Failed to start inbox listener: ${e.message} (retry in ${backoffMs / 1000}s)")
-            reconnectJob?.cancel()
-            reconnectJob = scope.launch {
-                kotlinx.coroutines.delay(backoffMs)
-                startInboxListener(app)
+        }
+    }
+
+    private var listeningAccount: String? = null
+
+    fun resumeUnlocked(context: Context) {
+        val account = uid ?: return
+        scope.launch {
+            runCatching {
+                inbox(account, myId).whereEqualTo("status", "LOCKED").get(Source.SERVER).await()
+                    .documents.forEach { enqueue(context.applicationContext, account, it) }
             }
         }
     }
 
-    /**
-     * Executes an incoming remote task on this local hardware.
-     */
-    private fun executeIncomingCommand(
-        context: Context,
-        userId: String,
-        myDeviceId: String,
-        cmdId: String,
-        senderName: String,
-        action: String,
-        params: Map<String, Any>,
-        rawPrompt: String
-    ) {
+    private fun enqueue(context: Context, account: String, doc: DocumentSnapshot) {
         scope.launch {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-            val isScreenOn = pm?.isInteractive ?: true
-            val isLocked = km?.isKeyguardLocked ?: false
-
-            // Use SCREEN_BRIGHT_WAKE_LOCK to turn screen ON if device is asleep
-            val wakeLock = pm?.newWakeLock(
-                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
-                android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                android.os.PowerManager.ON_AFTER_RELEASE,
-                "isha:cross_device_cmd"
-            )
             try {
-                wakeLock?.acquire(20000L)
-            } catch (_: Exception) {}
+                runner.withLock { receive(context, account, doc) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                android.util.Log.w(KEY, "Could not process paired command", error)
+            }
+        }
+    }
 
-            // Auto-wake & unlock screen if phone is locked when receiving remote command
-            var unlockedSuccessfully = true
-            if (isLocked) {
-                val a11y = IshaAccessibilityService.instance
-                a11y?.performUnlockSwipe()
-                kotlinx.coroutines.delay(800L)
+    private fun payload(account: String, source: String, target: String, id: String, expiry: Long, pair: String, steps: String) =
+        JSONArray(listOf(account, source, target, id, expiry, pair, steps)).toString()
 
-                val pin = params["pin"]?.toString()
-                    ?: params["password"]?.toString()
-                    ?: getSavedDevicePin(context)
-                val pattern = params["pattern"]?.toString()
-                    ?: getSavedDevicePattern(context)
-
-                if (!pin.isNullOrBlank()) {
-                    saveDeviceCredentials(context, pin, null)
-                    a11y?.enterPin(pin)
-                } else if (!pattern.isNullOrBlank()) {
-                    saveDeviceCredentials(context, null, pattern)
-                    a11y?.unlockWithPattern(pattern)
-                }
-
-                // Explicit Keyguard Verification check with polling (wait for dismiss animation up to 2500ms)
-                unlockedSuccessfully = pollKeyguardUnlocked(km, 2500L)
-                if (!unlockedSuccessfully && (!pin.isNullOrBlank() || !pattern.isNullOrBlank())) {
-                    Log.w(TAG, "Device remains locked after first attempt. Retrying swipe and credential...")
-                    a11y?.performUnlockSwipe()
-                    kotlinx.coroutines.delay(750L)
-                    if (!pin.isNullOrBlank()) {
-                        a11y?.enterPin(pin)
-                    } else if (!pattern.isNullOrBlank()) {
-                        a11y?.unlockWithPattern(pattern)
-                    }
-                    unlockedSuccessfully = pollKeyguardUnlocked(km, 2500L)
-                    if (!unlockedSuccessfully) {
-                        Log.w(TAG, "Device remains locked after retry unlock attempt.")
+    private suspend fun receive(context: Context, account: String, snapshot: DocumentSnapshot) {
+        if (uid != account) return
+        val doc = snapshot.reference.get(Source.SERVER).await()
+        val source = doc.getString("source") ?: return
+        if (doc.getString("target") != myId || source == myId) return
+        val status = doc.getString("status") ?: return
+        if (status !in listOf("PENDING", "LOCKED")) return
+        val expiry = doc.getTimestamp("expires")?.toDate()?.time ?: return
+        val encoded = doc.getString("steps") ?: return
+        val pair = pairing(context, account, source) ?: return
+        if (pair.second != doc.getString("pair") || !verify(pair.first,
+                payload(account, source, myId, doc.id, expiry, pair.second, encoded),
+                doc.getString("signature").orEmpty())) return
+        if (System.currentTimeMillis() >= expiry) return
+        val steps = parse(encoded) ?: return
+        val cursor = doc.getLong("cursor")?.toInt() ?: return
+        if (cursor !in steps.indices) return
+        val ledger = context.getSharedPreferences("isha_paired_step_claims", Context.MODE_PRIVATE)
+        if ((0 until cursor).any { !ledger.contains("$account:${doc.id}:$it:done") }) return
+        val claimKey = "$account:${doc.id}:$cursor"
+        if (ledger.contains(claimKey)) return
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val step = steps[cursor]
+        val appAllowed = !step.startsWith("open:") || allowsAppLaunch(context, source)
+        if (appAllowed && step.startsWith("open:") && keyguard.isKeyguardLocked) {
+            if (status != "LOCKED") {
+                val report = listOf(doc.getString("result").orEmpty(), "Phone locked. Routine paused.")
+                    .filter(String::isNotBlank).joinToString("\n")
+                doc.reference.update("status", "LOCKED", "result", report).await()
+                if (!keyguard.isDeviceSecure) {
+                    withContext(Dispatchers.Main) {
+                        IshaAccessibilityService.instance?.startActivity(
+                            Intent(context, IshaPairedUnlockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
                     }
                 }
             }
+            return
+        }
+        val claimed = db.runTransaction { transaction ->
+            val current = transaction.get(doc.reference)
+            if (current.getLong("cursor") != cursor.toLong() || current.getString("status") != status) false
+            else {
+                transaction.update(doc.reference, "status", "RUNNING")
+                true
+            }
+        }.await()
+        if (!claimed || uid != account || System.currentTimeMillis() >= expiry ||
+            pairing(context, account, source)?.second != pair.second) return
+        // Persist the claim before touching Android. After an interrupted execution,
+        // the same signed command can never run this step a second time.
+        val now = System.currentTimeMillis()
+        val edit = ledger.edit()
+        ledger.all.filterValues { it is Long && it <= now }.keys.forEach { edit.remove(it) }
+        if (!edit.putLong(claimKey, expiry).commit()) return
+        val result = if (appAllowed && (!step.startsWith("open:") || allowsAppLaunch(context, source))) {
+            runStep(context, step)
+        } else {
+            false to "Allow this paired phone to open apps in the target’s Paired Devices settings."
+        }
+        val previous = doc.getString("result").orEmpty().lineSequence().filterNot {
+            it == "Phone locked. Routine paused."
+        }.joinToString("\n")
+        val report = listOf(previous, "${cursor + 1}. ${result.second}").filter(String::isNotBlank).joinToString("\n")
+        val next = cursor + 1
+        val newStatus = when {
+            !result.first -> "FAILED"
+            next == steps.size -> "COMPLETED"
+            else -> "PENDING"
+        }
+        if (result.first && !ledger.edit().putLong("$claimKey:done", expiry).commit()) return
+        doc.reference.update("cursor", next, "status", newStatus, "result", report).await()
+    }
 
-            val firestore = FirebaseFirestore.getInstance()
-            val docRef = firestore.collection("users")
-                .document(userId)
-                .collection("devices")
-                .document(myDeviceId)
-                .collection("inbox")
-                .document(cmdId)
+    // A small declarative grammar shared by local and paired routines.
+    private fun parse(encoded: String): List<String>? = runCatching {
+        val array = JSONArray(encoded)
+        require(array.length() in 1..8)
+        List(array.length()) { index ->
+            array.getString(index).also { step ->
+                require(step in setOf("torch:on", "torch:off", "pause", "unlock") ||
+                    step.matches(Regex("volume:(100|[1-9]?[0-9])")) ||
+                    step.matches(Regex("open:[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) && step.length <= 150)
+                require(step != "unlock" || array.length() == 1)
+            }
+        }
+    }.getOrNull()
 
-            // 1. Mark as EXECUTING
-            docRef.update("status", "EXECUTING")
+    fun validRoutine(steps: List<String>): Boolean =
+        "unlock" !in steps && parse(JSONArray(steps).toString()) != null
 
-            var executionResult = "Executed successfully"
-            var success = true
+    suspend fun runLocal(context: Context, steps: List<String>): RemoteExecutionResult {
+        if (!validRoutine(steps)) return RemoteExecutionResult(false, "This phone", "Invalid routine.")
+        val results = mutableListOf<String>()
+        for (step in steps) {
+            val (success, message) = runStep(context, step)
+            results += "${results.size + 1}. $message"
+            if (!success) return RemoteExecutionResult(false, "This phone", results.joinToString("\n"))
+        }
+        return RemoteExecutionResult(true, "This phone", results.joinToString("\n"))
+    }
 
-            // If action requires an active unlocked screen and the device is still locked, fail explicitly!
-            val requiresUnlockedScreen = !ACTIONS_EXEMPT_FROM_UNLOCK.contains(action.lowercase())
+    private suspend fun runStep(context: Context, step: String): Pair<Boolean, String> = withContext(Dispatchers.Main) {
+        try {
+            when {
+                step.startsWith("volume:") -> {
+                    val audio = context.getSystemService(AudioManager::class.java)
+                    if (audio.isVolumeFixed) return@withContext false to "This phone uses fixed media volume."
+                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val level = (max * step.substringAfter(':').toInt() + 50) / 100
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0)
+                    val verified = audio.getStreamVolume(AudioManager.STREAM_MUSIC) == level
+                    verified to if (verified) "Media volume set to $level/$max." else "Media volume could not be verified."
+                }
+                step.startsWith("torch:") -> {
+                    val camera = context.getSystemService(CameraManager::class.java)
+                    val id = camera.cameraIdList.firstOrNull {
+                        camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    } ?: return@withContext false to "This phone has no available flashlight."
+                    val enabled = step.endsWith(":on")
+                    val verified = verifyTorch(camera, id, enabled)
+                    verified to if (verified) "Flashlight ${if (enabled) "on" else "off"}." else "Flashlight state could not be verified."
+                }
+                step == "pause" -> {
+                    val manager = context.getSystemService(MediaSessionManager::class.java)
+                    val listener = ComponentName(context, com.aura.assistant.IshaNotificationListenerService::class.java)
+                    val sessions = try {
+                        manager.getActiveSessions(listener)
+                    } catch (_: SecurityException) {
+                        return@withContext false to "Enable ISHA notification access to verify media playback."
+                    }
+                    val controller = sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                        ?: return@withContext true to "No active playback to pause."
+                    controller.transportControls.pause()
+                    val verified = kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                        while (controller.playbackState?.state !in listOf(PlaybackState.STATE_PAUSED, PlaybackState.STATE_STOPPED)) {
+                            kotlinx.coroutines.delay(150)
+                        }
+                        true
+                    } == true
+                    verified to if (verified) "Media paused." else "Media pause could not be verified."
+                }
+                step == "unlock" -> postUnlock(context)
+                step.startsWith("open:") -> {
+                    if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+                        return@withContext false to "Phone locked. Unlock it on the target."
+                    }
+                    val service = IshaAccessibilityService.instance
+                        ?: return@withContext false to "Enable ISHA Accessibility on the target."
+                    val pkg = step.substringAfter(':')
+                    val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+                        ?: return@withContext false to "App $pkg is unavailable."
+                    service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    val verified = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                        while (service.rootInActiveWindow?.packageName?.toString() != pkg) kotlinx.coroutines.delay(150)
+                        true
+                    } == true
+                    verified to if (verified) "Opened $pkg." else "Android did not confirm $pkg in the foreground."
+                }
+                else -> false to "Unsupported control."
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            false to (error.localizedMessage ?: "Android rejected this control.")
+        }
+    }
 
-            if (isLocked && !unlockedSuccessfully && requiresUnlockedScreen) {
-                success = false
-                val method = if (!params["pattern"]?.toString().isNullOrBlank() || !getSavedDevicePattern(context).isNullOrBlank()) "Pattern" else "PIN"
-                executionResult = "Phone lock hai aur $method enter karne ke baad bhi unlock nahi hua, isliye '$action' execute nahi ho saki."
+    private suspend fun verifyTorch(camera: CameraManager, id: String, enabled: Boolean): Boolean {
+        val changes = kotlinx.coroutines.channels.Channel<Boolean>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val callback = object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cameraId: String, on: Boolean) {
+                if (cameraId == id) changes.trySend(on)
+            }
+        }
+        camera.registerTorchCallback(callback, Handler(Looper.getMainLooper()))
+        return try {
+            camera.setTorchMode(id, enabled)
+            kotlinx.coroutines.withTimeoutOrNull(2_000) {
+                while (changes.receive() != enabled) Unit
+                true
+            } == true
+        } finally {
+            camera.unregisterTorchCallback(callback)
+            changes.close()
+        }
+    }
+
+    private fun postUnlock(context: Context): Pair<Boolean, String> {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isKeyguardLocked) {
+            resumeUnlocked(context)
+            return true to "Phone is already unlocked."
+        }
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        if (!notifications.areNotificationsEnabled()) return false to "Enable ISHA notifications on the target."
+        val channel = NotificationChannel("isha_unlock", "Paired device unlock requests", NotificationManager.IMPORTANCE_HIGH)
+        notifications.createNotificationChannel(channel)
+        if (notifications.getNotificationChannel(channel.id).importance == NotificationManager.IMPORTANCE_NONE) {
+            return false to "Enable the Paired device unlock requests notification channel."
+        }
+        val intent = Intent(context, IshaPairedUnlockActivity::class.java)
+        val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        notifications.notify(7201, android.app.Notification.Builder(context, channel.id)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("Unlock this phone to continue ISHA")
+            .setContentText("Tap to use Android's unlock prompt.")
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(pending).setAutoCancel(true).build())
+        return true to "Unlock notification posted on the target phone."
+    }
+
+    suspend fun sendRoutine(context: Context, alias: String, steps: List<String>): RemoteExecutionResult =
+        withContext(Dispatchers.IO) {
+            val matches = IshaDeviceRegistry.getOtherDevices().filter {
+                it.deviceAlias.equals(alias.trim(), true) || it.deviceName.equals(alias.trim(), true)
+            }
+            if (matches.size != 1) return@withContext RemoteExecutionResult(false, alias,
+                if (matches.isEmpty()) "Device not found. Use its name from Paired Devices." else "More than one device matches. Rename one phone and try again.")
+            val target = matches.single()
+            try {
+                val account = checkNotNull(uid) { "Sign in to Firebase first." }
+                val pair = checkNotNull(pairing(context, account, target.deviceId)) { "Approve pairing on both phones first." }
+                val encoded = JSONArray(steps).toString()
+                require(parse(encoded) != null) { "Unsupported routine step." }
+                val id = UUID.randomUUID().toString()
+                val expiry = System.currentTimeMillis() + EXPIRY_MS
+                val reference = inbox(account, target.deviceId).document(id)
+                db.batch().apply {
+                    set(reference, mapOf(
+                        "source" to myId, "target" to target.deviceId, "steps" to encoded, "pair" to pair.second,
+                        "created" to FieldValue.serverTimestamp(), "expires" to Timestamp(Date(expiry)),
+                        "signature" to sign(payload(account, myId, target.deviceId, id, expiry, pair.second, encoded)),
+                        "status" to "PENDING", "cursor" to 0, "result" to ""
+                    ))
+                    set(layout(account).collection("sent").document(id), mapOf(
+                        "source" to myId, "target" to target.deviceId, "label" to target.deviceAlias
+                    ))
+                }.commit().await()
+                watch(reference, target.deviceAlias, account)
+                val immediate = kotlinx.coroutines.withTimeoutOrNull(3_000) {
+                    while (true) {
+                        val command = reference.get(Source.SERVER).await()
+                        val status = command.getString("status")
+                        val result = command.getString("result").orEmpty()
+                        when (status) {
+                            "LOCKED" -> return@withTimeoutOrNull RemoteExecutionResult(
+                                false, target.deviceAlias, "Boss, ${target.deviceAlias} locked hai. Routine pause hai.\n$result"
+                            )
+                            "COMPLETED", "FAILED" -> return@withTimeoutOrNull RemoteExecutionResult(
+                                status == "COMPLETED", target.deviceAlias, result
+                            )
+                        }
+                        kotlinx.coroutines.delay(450)
+                    }
+                    @Suppress("UNREACHABLE_CODE")
+                    null
+                }
+                immediate ?: RemoteExecutionResult(true, target.deviceAlias, "Queued for ${target.deviceAlias}. Check Paired Devices for results.")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                RemoteExecutionResult(false, alias, error.localizedMessage ?: "Could not queue the command.")
+            }
+        }
+
+    private fun watch(reference: com.google.firebase.firestore.DocumentReference, name: String, account: String) {
+        val listener = reference.addSnapshotListener { snapshot, _ ->
+            if (snapshot != null && uid == account) showResult(snapshot, name)
+        }
+        Handler(Looper.getMainLooper()).postDelayed({
+            listener.remove()
+            if (uid == account) scope.launch {
+                runCatching { showResult(reference.get(Source.SERVER).await(), name) }
+            }
+        }, EXPIRY_MS)
+    }
+
+    fun lockedTarget(): String? = synchronized(latestResults) {
+        lockedTargets.values.filter { it.second > System.currentTimeMillis() }
+            .map { it.first }.distinct().singleOrNull()
+    }
+
+    private fun showResult(snapshot: DocumentSnapshot, name: String) {
+        val stored = snapshot.getString("status") ?: return
+        val status = if (stored in listOf("PENDING", "LOCKED", "RUNNING") &&
+            (snapshot.getTimestamp("expires")?.toDate()?.time ?: Long.MAX_VALUE) <= System.currentTimeMillis()) "EXPIRED" else stored
+        val result = snapshot.getString("result").orEmpty()
+        synchronized(latestResults) {
+            if (status == "LOCKED") {
+                lockedTargets[snapshot.id] = name to (snapshot.getTimestamp("expires")?.toDate()?.time ?: 0L)
             } else {
-                try {
-                    when (action.lowercase()) {
-                    "open_app" -> {
-                        val pkgName = params["package_name"]?.toString() ?: ""
-                        val rawAppName = params["app_name"]?.toString() ?: "app"
-                        val appName = rawAppName
-                            .replace(Regex("(?i)^(open|launch|kholo|chalao|start|run|app|application)\\s+"), "")
-                            .replace(Regex("(?i)\\s+(app|application|kholo|chalao|karo|krdo)$"), "")
-                            .replace(Regex("(?i)^(open|launch)\\s+"), "")
-                            .replace(Regex("(?i)\\s+(app)$"), "")
-                            .trim().ifBlank { rawAppName }
-
-                        var launched = false
-                        // 1. Try explicit or alias-resolved package name
-                        val targetPkg = if (pkgName.isNotBlank()) pkgName else when {
-                            appName.contains("chrome", ignoreCase = true) || appName.contains("browser", ignoreCase = true) -> "com.android.chrome"
-                            appName.contains("whatsapp", ignoreCase = true) -> "com.whatsapp"
-                            appName.contains("youtube", ignoreCase = true) -> "com.google.android.youtube"
-                            appName.contains("play store", ignoreCase = true) || appName.contains("playstore", ignoreCase = true) -> "com.android.vending"
-                            appName.contains("settings", ignoreCase = true) -> "com.android.settings"
-                            appName.contains("camera", ignoreCase = true) -> "com.android.camera"
-                            appName.contains("gallery", ignoreCase = true) || appName.contains("photos", ignoreCase = true) -> "com.google.android.apps.photos"
-                            appName.contains("maps", ignoreCase = true) -> "com.google.android.apps.maps"
-                            appName.contains("gmail", ignoreCase = true) || appName.contains("email", ignoreCase = true) -> "com.google.android.gm"
-                            appName.contains("spotify", ignoreCase = true) -> "com.spotify.music"
-                            appName.contains("telegram", ignoreCase = true) -> "org.telegram.messenger"
-                            else -> com.aura.assistant.ai.IshaToolRegistry.resolveAppPackage(context, appName)
-                        }
-
-                        if (!targetPkg.isNullOrBlank()) {
-                            val launchIntent = context.packageManager.getLaunchIntentForPackage(targetPkg)
-                            if (launchIntent != null) {
-                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                context.startActivity(launchIntent)
-                                launched = true
-                            }
-                        }
-
-                        // 2. Fallback to package manager intent activities by label or package substring
-                        if (!launched && appName.isNotBlank()) {
-                            val packageMgr = context.packageManager
-                            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-                            val apps = packageMgr.queryIntentActivities(mainIntent, 0)
-                            val match = apps.firstOrNull { 
-                                it.loadLabel(packageMgr).toString().contains(appName, ignoreCase = true) ||
-                                it.activityInfo.packageName.contains(appName, ignoreCase = true)
-                            }
-                            if (match != null) {
-                                val launchIntent = packageMgr.getLaunchIntentForPackage(match.activityInfo.packageName)
-                                if (launchIntent != null) {
-                                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                    context.startActivity(launchIntent)
-                                    launched = true
-                                }
-                            }
-                        }
-                        if (launched) {
-                            executionResult = "$appName opened successfully"
-                        } else {
-                            success = false
-                            executionResult = "Could not find app $appName"
-                        }
-                    }
-
-                    "toggle_flashlight", "flashlight", "torch", "turn_on_flashlight", "turn_off_flashlight" -> {
-                        val state = params["state"]?.toString() ?: if (rawPrompt.contains("off") || rawPrompt.contains("band") || action.contains("off")) "off" else "on"
-                        val turnOn = !(state.contains("off") || state.contains("false") || state.contains("band"))
-                        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                        var targetCamId: String? = null
-                        for (id in cm.cameraIdList) {
-                            try {
-                                val chars = cm.getCameraCharacteristics(id)
-                                val hasFlash = chars.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                                if (hasFlash) {
-                                    targetCamId = id
-                                    break
-                                }
-                            } catch (_: Exception) {}
-                        }
-                        if (targetCamId == null) {
-                            targetCamId = cm.cameraIdList.firstOrNull() ?: "0"
-                        }
-                        try {
-                            cm.setTorchMode(targetCamId, turnOn)
-                            executionResult = if (turnOn) "Flashlight turned on" else "Flashlight turned off"
-                        } catch (e: Exception) {
-                            success = false
-                            executionResult = "Flashlight error: ${e.message}"
-                        }
-                    }
-
-                    "play_siren", "sound_siren", "siren", "emergency_siren", "find_phone" -> {
-                        val played = com.aura.assistant.media.IshaSirenManager.startSiren(context)
-                        success = played
-                        executionResult = if (played) "High-decibel siren is now playing at max volume with strobe light 🚨" else "Could not play siren"
-                    }
-
-                    "stop_siren", "silence_siren", "stop_alarm" -> {
-                        val stopped = com.aura.assistant.media.IshaSirenManager.stopSiren(context)
-                        success = stopped
-                        executionResult = "Siren stopped successfully 🛑"
-                    }
-
-                    "toggle_hotspot", "hotspot" -> {
-                        val enable = params["enable"]?.toString()?.toBooleanStrictOrNull()
-                            ?: !(rawPrompt.contains("off") || rawPrompt.contains("band"))
-                        val a11y = IshaAccessibilityService.instance
-                        if (a11y != null) {
-                            a11y.armHotspotToggle(enable)
-                            // Wait up to 3500ms for accessibility service to locate switch and click it
-                            var toggled = false
-                            val checkStart = System.currentTimeMillis()
-                            while (System.currentTimeMillis() - checkStart < 3500L) {
-                                kotlinx.coroutines.delay(300L)
-                                if (a11y.pendingHotspotToggle == null) {
-                                    toggled = true
-                                    break
-                                }
-                            }
-                            if (toggled) {
-                                executionResult = "Personal Hotspot ${if (enable) "ON" else "OFF"} kar diya hai Boss! 📶"
-                                success = true
-                            } else {
-                                executionResult = "Hotspot settings kholi gayi hain, switch toggle trigger ho gaya hai."
-                                success = true
-                            }
-                        } else {
-                            val intent = Intent("android.settings.TETHER_SETTINGS").apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            try {
-                                context.startActivity(intent)
-                                executionResult = "Hotspot settings open kar di hai Boss"
-                                success = true
-                            } catch (_: Exception) {
-                                success = false
-                                executionResult = "Could not open hotspot settings"
-                            }
-                        }
-                    }
-
-                    "battery", "battery_status", "get_battery" -> {
-                        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
-                        val level = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
-                        val isCharging = bm?.isCharging == true
-                        executionResult = "Battery level is $level%${if (isCharging) " (Charging ⚡)" else ""}"
-                    }
-
-                    "set_volume", "volume" -> {
-                        val level = (params["level"]?.toString()?.toIntOrNull()) ?: 50
-                        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                        val target = (level * maxVol) / 100
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
-                        executionResult = "Volume set to $level%"
-                    }
-
-                    "play_youtube", "youtube", "play_song", "play_media", "open_youtube" -> {
-                        val query = params["query"]?.toString()
-                            ?: params["song"]?.toString()
-                            ?: params["title"]?.toString()
-                            ?: rawPrompt
-                        val url = params["url"]?.toString() ?: ""
-                        val targetUrl = if (url.isNotBlank()) url else {
-                            val urlRegex = Regex("""https?://[^\s]+""")
-                            urlRegex.find(rawPrompt)?.value ?: ""
-                        }
-
-                        if (targetUrl.isNotBlank()) {
-                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(targetUrl)).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            }
-                            try {
-                                intent.setPackage("com.google.android.youtube")
-                                context.startActivity(intent)
-                                executionResult = "YouTube link opened and playing"
-                                success = true
-                            } catch (_: Exception) {
-                                intent.setPackage(null)
-                                try {
-                                    context.startActivity(intent)
-                                    executionResult = "Link opened in media player/browser"
-                                    success = true
-                                } catch (e: Exception) {
-                                    success = false
-                                    executionResult = "Failed to open URL: ${e.message}"
-                                }
-                            }
-                        } else {
-                            val cleanQuery = query
-                                .replace("youtube", "", ignoreCase = true)
-                                .replace("song", "", ignoreCase = true)
-                                .replace("play", "", ignoreCase = true)
-                                .replace("open", "", ignoreCase = true)
-                                .replace("karo", "", ignoreCase = true)
-                                .replace("krdo", "", ignoreCase = true)
-                                .replace("chalao", "", ignoreCase = true)
-                                .trim()
-
-                            val searchUrl = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-                            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(searchUrl)).apply {
-                                setPackage("com.google.android.youtube")
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            }
-                            try {
-                                context.startActivity(intent)
-                                IshaAccessibilityService.instance?.armYouTubeAutoPlayFirstResult(cleanQuery)
-                                executionResult = "YouTube launched for \"$cleanQuery\" with autoplay"
-                                success = true
-                            } catch (_: Exception) {
-                                intent.setPackage(null)
-                                try {
-                                    context.startActivity(intent)
-                                    executionResult = "YouTube opened in browser for \"$cleanQuery\""
-                                    success = true
-                                } catch (e: Exception) {
-                                    success = false
-                                    executionResult = "Failed to launch YouTube: ${e.message}"
-                                }
-                            }
-                        }
-                    }
-
-                    "lock_device", "lock_phone", "lock" -> {
-                        val a11y = IshaAccessibilityService.instance
-                        if (a11y != null) {
-                            val locked = a11y.performLockScreen()
-                            success = locked
-                            executionResult = if (locked) "Phone locked successfully" else "Lock screen not supported on this device"
-                        } else {
-                            success = false
-                            executionResult = "Accessibility Service required to lock phone"
-                        }
-                    }
-
-                    "unlock_device", "unlock_phone", "unlock", "wake_device", "wake" -> {
-                        val a11y = IshaAccessibilityService.instance
-                        a11y?.performUnlockSwipe()
-                        kotlinx.coroutines.delay(800L)
-                        val pin = params["pin"]?.toString() ?: params["password"]?.toString() ?: getSavedDevicePin(context)
-                        val pattern = params["pattern"]?.toString() ?: getSavedDevicePattern(context)
-                        if (!pin.isNullOrBlank()) {
-                            saveDeviceCredentials(context, pin, null)
-                            a11y?.enterPin(pin)
-                        } else if (!pattern.isNullOrBlank()) {
-                            saveDeviceCredentials(context, null, pattern)
-                            a11y?.unlockWithPattern(pattern)
-                        } else {
-                            try {
-                                val launchIntent = Intent(context, com.aura.assistant.MainActivity::class.java).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                                    putExtra("WAKE_REASON", "REMOTE_UNLOCK")
-                                }
-                                context.startActivity(launchIntent)
-                            } catch (_: Exception) {}
-                        }
-
-                        // Poll verification (up to 2500ms for keyguard dismiss animation)
-                        var unlocked = pollKeyguardUnlocked(km, 2500L)
-                        if (!unlocked && (!pin.isNullOrBlank() || !pattern.isNullOrBlank())) {
-                            Log.w(TAG, "unlock_device: Still locked after attempt 1. Retrying swipe and credentials...")
-                            a11y?.performUnlockSwipe()
-                            kotlinx.coroutines.delay(750L)
-                            if (!pin.isNullOrBlank()) a11y?.enterPin(pin)
-                            else if (!pattern.isNullOrBlank()) a11y?.unlockWithPattern(pattern)
-                            unlocked = pollKeyguardUnlocked(km, 2500L)
-                        }
-
-                        if (unlocked) {
-                            success = true
-                            executionResult = if (!pin.isNullOrBlank()) "Phone unlocked with PIN 🔓"
-                                              else if (!pattern.isNullOrBlank()) "Phone unlocked with Pattern 🔓"
-                                              else "Phone screen wake aur swipe unlock ho gaya Boss! 🔓"
-                        } else {
-                            if (pin.isNullOrBlank() && pattern.isNullOrBlank()) {
-                                success = true
-                                executionResult = "Screen wake aur swipe attempt kiya gaya. Agar PIN/Pattern protected hai to PIN ya Pattern bataiye."
-                            } else {
-                                success = false
-                                executionResult = "Phone unlock attempt fail ho gaya, keyguard abhi bhi locked hai. Kripya PIN ya Pattern check karein."
-                            }
-                        }
-                    }
-
-                    "install_store_app", "install_app" -> {
-                        val query = params["query"]?.toString() ?: params["app_name"]?.toString() ?: rawPrompt
-                        val cleanQuery = query.replace("play store", "", ignoreCase = true)
-                            .replace("playstore", "", ignoreCase = true)
-                            .replace("install", "", ignoreCase = true)
-                            .replace("karo", "", ignoreCase = true)
-                            .replace("krdo", "", ignoreCase = true)
-                            .replace("se", "", ignoreCase = true)
-                            .trim()
-                        val marketUri = "market://search?q=" + java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(marketUri)).apply {
-                            setPackage("com.android.vending")
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        }
-                        try {
-                            context.startActivity(intent)
-                            executionResult = "Play Store opened to install \"$cleanQuery\""
-                            success = true
-                        } catch (_: Exception) {
-                            val webUri = "https://play.google.com/store/search?q=" + java.net.URLEncoder.encode(cleanQuery, "UTF-8")
-                            val webIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(webUri)).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            context.startActivity(webIntent)
-                            executionResult = "Play Store search opened in browser for \"$cleanQuery\""
-                            success = true
-                        }
-                    }
-
-                    "tap", "find_and_tap", "click" -> {
-                        val a11y = IshaAccessibilityService.instance
-                        if (a11y != null) {
-                            val x = params["x"]?.toString()?.toFloatOrNull()
-                            val y = params["y"]?.toString()?.toFloatOrNull()
-                            val target = params["target"]?.toString() ?: params["text"]?.toString() ?: ""
-                            if (x != null && y != null) {
-                                val tapped = a11y.performClickCoordinate(x, y)
-                                success = tapped
-                                executionResult = if (tapped) "Tapped coordinate ($x, $y)" else "Failed to tap ($x, $y)"
-                            } else if (target.isNotBlank()) {
-                                val tapped = a11y.performClickByText(target)
-                                success = tapped
-                                executionResult = if (tapped) "Tapped on \"$target\"" else "Target \"$target\" not found on screen"
-                            } else {
-                                success = false
-                                executionResult = "Missing tap coordinates or target text"
-                            }
-                        } else {
-                            success = false
-                            executionResult = "Accessibility Service not enabled on target device"
-                        }
-                    }
-
-                    "open_url" -> {
-                        val url = params["url"]?.toString() ?: rawPrompt
-                        val targetUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(targetUrl)).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                        context.startActivity(intent)
-                        executionResult = "URL opened: $targetUrl"
-                        success = true
-                    }
-
-                    "chat_on_whatsapp", "send_whatsapp" -> {
-                        val contact = params["contact"]?.toString() ?: ""
-                        val message = params["message"]?.toString() ?: ""
-                        if (contact.isNotBlank()) {
-                            // Arm accessibility service for automated typing & sending
-                            if (message.isNotBlank()) {
-                                IshaAccessibilityService.instance?.armWhatsappTypeMessage(message)
-                            }
-                            // Open WhatsApp
-                            val launchIntent = context.packageManager.getLaunchIntentForPackage("com.whatsapp")
-                            if (launchIntent != null) {
-                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(launchIntent)
-                                executionResult = "WhatsApp opened for $contact with message"
-                            } else {
-                                success = false
-                                executionResult = "WhatsApp not installed"
-                            }
-                        } else {
-                            success = false
-                            executionResult = "Contact name required for WhatsApp"
-                        }
-                    }
-
-                    "type_message" -> {
-                        val text = params["text"]?.toString() ?: ""
-                        if (text.isNotBlank()) {
-                            IshaAccessibilityService.instance?.armWhatsappTypeMessage(text)
-                            executionResult = "Armed text for typing: $text"
-                        }
-                    }
-
-                    "copy_clipboard" -> {
-                        val text = params["text"]?.toString() ?: ""
-                        if (text.isNotBlank()) {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("ISHA Remote Clipboard", text))
-                            executionResult = "Copied to clipboard: \"$text\""
-                        }
-                    }
-
-                    else -> {
-                        // Forward to local tool registry so all 80+ tools work remotely
-                        try {
-                            val jsonArgs = com.google.gson.JsonObject()
-                            params.forEach { (k, v) ->
-                                when (v) {
-                                    is Number -> jsonArgs.addProperty(k, v)
-                                    is Boolean -> jsonArgs.addProperty(k, v)
-                                    else -> jsonArgs.addProperty(k, v.toString())
-                                }
-                            }
-                            if (rawPrompt.isNotBlank() && !jsonArgs.has("prompt")) {
-                                jsonArgs.addProperty("prompt", rawPrompt)
-                            }
-                            val localRes = com.aura.assistant.execution.ExecutionEngine.executeTool(context, action, jsonArgs)
-                            val st = localRes.get("status")?.asString ?: "success"
-                            val msg = localRes.get("message")?.asString ?: localRes.toString()
-                            success = (st != "error" && st != "failed")
-                            executionResult = msg
-                        } catch (e: Exception) {
-                            executionResult = "Command acknowledged: $action (${e.message})"
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                success = false
-                executionResult = "Execution failed: ${e.message}"
-                Log.e(TAG, "Error executing incoming remote command", e)
+                lockedTargets.remove(snapshot.id)
             }
-            }
-
-            // 2. Report status back to initiator
-            val finalStatus = if (success) "COMPLETED" else "FAILED"
-            val updatePayload = hashMapOf<String, Any>(
-                "status" to finalStatus,
-                "result" to executionResult,
-                "completedAt" to FieldValue.serverTimestamp()
-            )
-            try {
-                docRef.set(updatePayload, SetOptions.merge())
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to update command status doc: ${e.message}")
-            }
-            Log.i(TAG, "Remote command $cmdId finished with status: $finalStatus ($executionResult)")
-            try {
-                if (wakeLock?.isHeld == true) wakeLock.release()
-            } catch (_: Exception) {}
+            latestResults[snapshot.id] = "$name · $status${if (result.isBlank()) "" else "\n$result"}"
+            if (latestResults.size > 20) latestResults.remove(latestResults.keys.first())
+            _activity.value = latestResults.values.toList().asReversed()
         }
     }
 
-    /**
-     * Dispatches a remote command to another device and suspends until execution completes (or timeouts).
-     */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun dispatchRemoteCommand(
-        context: Context,
-        targetDeviceQuery: String,
-        action: String,
-        params: Map<String, Any>,
-        rawPrompt: String
-    ): RemoteExecutionResult = withTimeoutOrNull(25000L) {
-        val app = context.applicationContext
-        IshaDeviceRegistry.init(app)
-
-        val targetDevice = IshaDeviceRegistry.resolveTargetDevice(targetDeviceQuery)
-        if (targetDevice == null) {
-            val otherDevices = IshaDeviceRegistry.getOtherDevices()
-            val availableNames = otherDevices.joinToString(", ") { it.deviceAlias }
-            return@withTimeoutOrNull RemoteExecutionResult(
-                success = false,
-                targetDeviceName = targetDeviceQuery,
-                message = if (availableNames.isNotBlank()) {
-                    "Dusra device nahi mila Boss. Available devices: $availableNames"
-                } else {
-                    "Aapke account se koi dusra device linked nahi hai Boss."
-                }
-            )
-        }
-
-        val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank()) {
-            return@withTimeoutOrNull RemoteExecutionResult(
-                success = false,
-                targetDeviceName = targetDevice.deviceAlias,
-                message = "Cross-device commands ke liye login required hai Boss."
-            )
-        }
-
-        val myDeviceId = IshaDeviceRegistry.getDeviceId()
-        val myDeviceName = IshaDeviceRegistry.getDeviceAlias()
-        val commandId = "cmd_" + UUID.randomUUID().toString().replace("-", "").take(12)
-
-        val cmdData = hashMapOf<String, Any>(
-            "commandId" to commandId,
-            "senderDeviceId" to myDeviceId,
-            "senderDeviceName" to myDeviceName,
-            "targetDeviceId" to targetDevice.deviceId,
-            "action" to action,
-            "params" to params,
-            "rawPrompt" to rawPrompt,
-            "status" to "PENDING",
-            "createdAt" to FieldValue.serverTimestamp()
-        )
-
-        val firestore = FirebaseFirestore.getInstance()
-        val targetDocRef = firestore.collection("users")
-            .document(userId)
-            .collection("devices")
-            .document(targetDevice.deviceId)
-            .collection("inbox")
-            .document(commandId)
-
-        // Write command to target device inbox
-        targetDocRef.set(cmdData, SetOptions.merge())
-        Log.i(TAG, "Dispatched remote command $commandId to ${targetDevice.deviceAlias} (${targetDevice.deviceId})")
-
-        // Await completion via snapshot listener
-        suspendCancellableCoroutine<RemoteExecutionResult> { cont ->
-            var registration: ListenerRegistration? = null
-            registration = targetDocRef.addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    registration?.remove()
-                    if (cont.isActive) {
-                        cont.resume(RemoteExecutionResult(false, targetDevice.deviceAlias, "Network error: ${error.message}"))
-                    }
-                    return@addSnapshotListener
-                }
-                if (snapshot != null && snapshot.exists()) {
-                    val status = snapshot.getString("status") ?: "PENDING"
-                    val res = snapshot.getString("result") ?: ""
-                    if (status == "COMPLETED") {
-                        registration?.remove()
-                        if (cont.isActive) {
-                            cont.resume(RemoteExecutionResult(true, targetDevice.deviceAlias, res.ifBlank { "Command executed successfully on ${targetDevice.deviceAlias}." }))
-                        }
-                    } else if (status == "FAILED") {
-                        registration?.remove()
-                        if (cont.isActive) {
-                            cont.resume(RemoteExecutionResult(false, targetDevice.deviceAlias, res.ifBlank { "Execution failed on ${targetDevice.deviceAlias}." }))
-                        }
-                    }
+        context: Context, targetDeviceQuery: String, action: String, params: Map<String, Any>, rawPrompt: String
+    ): RemoteExecutionResult {
+        val step = when (action.lowercase()) {
+            "turn_on_flashlight" -> "torch:on"
+            "turn_off_flashlight" -> "torch:off"
+            "toggle_flashlight" -> when (params["state"]?.toString()) {
+                "on" -> "torch:on"
+                "off" -> "torch:off"
+                else -> when (params["enable"]) {
+                    true -> "torch:on"
+                    false -> "torch:off"
+                    else -> null
                 }
             }
-            cont.invokeOnCancellation {
-                registration.remove()
+            "open_app" -> params["package_name"]?.toString()?.let { "open:$it" }
+            "pause_media" -> "pause"
+            "set_volume", "volume" -> (params["level"] ?: params["volume"])?.toString()?.toIntOrNull()?.let { "volume:$it" }
+            "unlock_device", "unlock" -> "unlock"
+            else -> null
+        } ?: return RemoteExecutionResult(false, targetDeviceQuery, "This control is unavailable remotely. Use a paired routine.")
+        return sendRoutine(context, targetDeviceQuery, listOf(step))
+    }
+}
+
+class IshaPairedUnlockActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() {
+                IshaCrossDeviceBridge.resumeUnlocked(applicationContext)
+                finish()
             }
-        }
-    } ?: RemoteExecutionResult(
-        success = false,
-        targetDeviceName = targetDeviceQuery,
-        message = "Remote command timeout ho gaya Boss. Dusre device par network connection check karein."
-    )
-
-    /**
-     * Universal Cloud Clipboard: Share text to cloud.
-     */
-    fun shareClipboard(context: Context, text: String) {
-        val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank() || text.isBlank()) return
-
-        scope.launch {
-            try {
-                val firestore = FirebaseFirestore.getInstance()
-                val data = hashMapOf<String, Any>(
-                    "text" to text,
-                    "senderDeviceId" to IshaDeviceRegistry.getDeviceId(),
-                    "senderDeviceName" to IshaDeviceRegistry.getDeviceAlias(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                firestore.collection("users")
-                    .document(userId)
-                    .collection("shared_clipboard")
-                    .document("active")
-                    .set(data, SetOptions.merge())
-                Log.i(TAG, "Shared clipboard updated: \"${text.take(30)}...\"")
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to share clipboard: ${e.message}")
-            }
-        }
-    }
-
-    /**
-     * Universal Cloud Clipboard: Retrieve shared text.
-     */
-    suspend fun getSharedClipboard(): String? = suspendCancellableCoroutine { cont ->
-        val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank()) {
-            cont.resume(null)
-            return@suspendCancellableCoroutine
-        }
-        try {
-            val firestore = FirebaseFirestore.getInstance()
-            firestore.collection("users")
-                .document(userId)
-                .collection("shared_clipboard")
-                .document("active")
-                .get()
-                .addOnSuccessListener { doc ->
-                    val text = doc.getString("text")
-                    cont.resume(text)
-                }
-                .addOnFailureListener {
-                    cont.resume(null)
-                }
-        } catch (e: Exception) {
-            cont.resume(null)
-        }
-    }
-
-    fun saveDeviceCredentials(context: Context, pin: String?, pattern: String?) {
-        val p = context.getSharedPreferences("cross_device_creds", Context.MODE_PRIVATE)
-        p.edit().apply {
-            if (!pin.isNullOrBlank()) putString("saved_pin", pin)
-            if (!pattern.isNullOrBlank()) putString("saved_pattern", pattern)
-            apply()
-        }
-    }
-
-    fun getSavedDevicePin(context: Context): String? {
-        return context.getSharedPreferences("cross_device_creds", Context.MODE_PRIVATE).getString("saved_pin", null)
-    }
-
-    fun getSavedDevicePattern(context: Context): String? {
-        return context.getSharedPreferences("cross_device_creds", Context.MODE_PRIVATE).getString("saved_pattern", null)
-    }
-
-    suspend fun pollKeyguardUnlocked(km: KeyguardManager?, maxWaitMs: Long = 2500L): Boolean {
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < maxWaitMs) {
-            if (km?.isKeyguardLocked == false) {
-                return true
-            }
-            kotlinx.coroutines.delay(200L)
-        }
-        return km?.isKeyguardLocked == false
+            override fun onDismissCancelled() = finish()
+            override fun onDismissError() = finish()
+        })
     }
 }

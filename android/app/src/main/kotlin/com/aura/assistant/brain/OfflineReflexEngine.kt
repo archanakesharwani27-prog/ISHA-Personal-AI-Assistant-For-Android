@@ -3,7 +3,8 @@ package com.aura.assistant.brain
 import android.content.Context
 import com.aura.assistant.ai.IshaCallerLookupEngine
 import com.aura.assistant.ai.IshaContactMemoryManager
-import com.aura.assistant.ai.IshaToolRegistry
+import com.aura.assistant.execution.ExecutionEngine
+import com.aura.assistant.execution.LocalCommandPlan
 import com.google.gson.JsonObject
 import java.util.regex.Pattern
 
@@ -37,6 +38,12 @@ object OfflineReflexEngine {
     suspend fun tryExecute(context: Context, prompt: String, execute: Boolean = true): OfflineReflexResult? {
         val clean = prompt.lowercase().trim()
 
+        if (execute) {
+            com.aura.assistant.sync.IshaPairedRoutines.interpret(context, prompt)?.let {
+                return OfflineReflexResult("run_named_routine", it.message, it.success)
+            }
+        }
+
         // Deterministic Fast Intent Classification
         val routed = IntentRouter.route(prompt)
         if (routed.type == IntentType.ATTENTION_CHECK) {
@@ -49,13 +56,27 @@ object OfflineReflexEngine {
             )
         }
 
-        // Guard: Never trigger offline reflex on complaints, questions, or problem descriptions
-        val isNegativeOrComplaint = clean.contains("kharab") || clean.contains("problem") ||
-                                   clean.contains("nahi chal") || clean.contains("dikkat") ||
-                                   clean.contains("issue") || clean.contains("toot") ||
-                                   clean.contains("kya hua") || clean.contains("kyu")
-        if (isNegativeOrComplaint) return null
+        // Canonical Guard: Never trigger offline reflex on complaints, questions, or problem descriptions
+        if (IntentRouter.isComplaintOrProblem(clean)) return null
 
+        val otherPhoneMentioned = Regex("""\b(?:phone [ab12]|dusre phone|dusra phone|other phone|second phone)\b""")
+            .containsMatchIn(clean) || com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices().any { device ->
+                device.deviceAlias.isNotBlank() && clean.contains(device.deviceAlias, true)
+            }
+        if (!otherPhoneMentioned) {
+            LocalCommandPlanner.parse(clean)?.let { steps ->
+                if (!execute) return OfflineReflexResult(steps.joinToString(" + ") { it.name }, "Plan ready", true)
+                val outcomes = LocalCommandPlan.run(steps) { step ->
+                    ExecutionEngine.executeTool(context, step.name, step.arguments)
+                }
+                val report = outcomes.mapIndexed { index, (step, result) ->
+                    val message = result.get("message")?.asString ?: "Result unavailable."
+                    if (steps.size == 1) message else "${index + 1}. ${step.name.replace('_', ' ')}: $message"
+                }.joinToString("\n")
+                return OfflineReflexResult(steps.joinToString(" + ") { it.name }, report,
+                    outcomes.all { it.second.get("verified")?.asBoolean == true })
+            }
+        }
         // Guard: Never trigger single-action offline reflex on multi-task / compound / sequential workflows!
         // Multi-task commands require Gemini LLM reasoning and multi-step execution.
         if (isCompoundOrMultiActionCommand(clean)) {
@@ -65,12 +86,17 @@ object OfflineReflexEngine {
 
         // 0. Cross-Device Command Interceptor (e.g. "Pixel par torch jalao", "OnePlus par WhatsApp open karo", "Phone B par volume 80 karo")
         val otherDevs = com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices()
-        val matchedDev = otherDevs.firstOrNull { dev ->
+        val matches = otherDevs.filter { dev ->
             val devAlias = dev.deviceAlias.lowercase()
             val devModel = dev.model.lowercase()
             val devMfr = dev.manufacturer.lowercase()
-            clean.contains(devAlias) || clean.contains(devModel) || (devMfr.length >= 3 && clean.contains(devMfr))
+            (devAlias.isNotBlank() && clean.contains(devAlias)) || (devModel.isNotBlank() && clean.contains(devModel))
         }
+
+        if (matches.size > 1) {
+            return OfflineReflexResult("dispatch_remote_command", "Boss, kaunsa phone? Use its exact name from Paired Devices.", false)
+        }
+        val matchedDev = matches.singleOrNull()
 
         val isGenericCross = clean.contains("dusre phone") || clean.contains("dusra phone") ||
                             clean.contains("other phone") || clean.contains("second phone") ||
@@ -129,17 +155,7 @@ object OfflineReflexEngine {
                         val isOff = actionPrompt.contains("band") || actionPrompt.contains("off")
                         "toggle_hotspot" to mapOf("enable" to !isOff)
                     }
-                    actionPrompt.contains("unlock") || actionPrompt.contains("kholo") -> {
-                        val unlockMap = mutableMapOf<String, Any>()
-                        val patMatch = Regex("""pattern\s*([0-9,\s-]+)""", RegexOption.IGNORE_CASE).find(actionPrompt)?.groupValues?.get(1)?.trim()
-                        val pinMatch = Regex("""\b\d{4,6}\b""").find(actionPrompt)?.value
-                        if (!patMatch.isNullOrBlank()) {
-                            unlockMap["pattern"] = patMatch
-                        } else if (!pinMatch.isNullOrBlank()) {
-                            unlockMap["pin"] = pinMatch
-                        }
-                        "unlock_device" to unlockMap
-                    }
+                    actionPrompt.contains("unlock") -> "unlock_device" to emptyMap<String, Any>()
                     actionPrompt.contains("lock") || actionPrompt.contains("band karo") -> {
                         "lock_device" to emptyMap<String, Any>()
                     }
@@ -170,7 +186,8 @@ object OfflineReflexEngine {
         if (isTorchCommand) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("bujha") || clean.contains("rok")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "toggle_flashlight", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "toggle_flashlight", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_flashlight", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             // ConversationalReactionEngine: natural personality variety on success/failure
             val resp = if (success) {
@@ -194,7 +211,8 @@ object OfflineReflexEngine {
                 if (!pinMatch.isNullOrBlank()) addProperty("pin", pinMatch)
                 if (!patMatch.isNullOrBlank()) addProperty("pattern", patMatch)
             }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "unlock_device", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "unlock_device", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("unlock_device", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val msg = result.get("message")?.asString ?: if (success) "Phone screen wake aur unlock kar diya hai Boss! 🔓" else "Screen unlock karne me pareshani aayi."
             return OfflineReflexResult("unlock_device", msg, success)
@@ -202,7 +220,8 @@ object OfflineReflexEngine {
 
         val isLockCmd = (clean == "lock" || clean == "lock karo" || clean == "phone lock" || clean == "phone lock karo" || clean == "screen lock" || clean == "screen lock karo" || clean == "band kar do screen" || clean == "screen band karo") && !isCrossDevice
         if (isLockCmd) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "lock_device", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "lock_device", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("lock_device", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val msg = result.get("message")?.asString ?: if (success) "Phone screen lock kar di hai Boss! 🔒" else "Screen lock karne ke liye accessibility permission required hai."
             return OfflineReflexResult("lock_device", msg, success)
@@ -210,7 +229,8 @@ object OfflineReflexEngine {
 
         // 2. Battery Status
         if (clean.contains("battery") || clean.contains("charge kitna") || clean.contains("charging")) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "get_battery_status", JsonObject()) else JsonObject().apply { addProperty("level", 85); addProperty("is_charging", false); addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "get_battery_status", JsonObject()) else JsonObject().apply { addProperty("level", 85); addProperty("is_charging", false); addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("get_battery_status", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val level = result.get("level")?.asInt ?: 50
             val isCharging = result.get("is_charging")?.asBoolean ?: false
             val chargingText = if (isCharging) " (charger plugged in hai ⚡)" else ""
@@ -231,7 +251,8 @@ object OfflineReflexEngine {
             }
             if (percent != null) {
                 val args = JsonObject().apply { addProperty("percent", percent) }
-                val result = if (execute) IshaToolRegistry.executeTool(context, "set_volume", args) else JsonObject().apply { addProperty("status", "success") }
+                val result = if (execute) ExecutionEngine.executeTool(context, "set_volume", args) else JsonObject().apply { addProperty("status", "success") }
+                if (execute && !isSuccess(result)) return OfflineReflexResult("set_volume", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                 val success = isSuccess(result)
                 val resp = if (success) {
                     "Awaaz $percent% par set kar di hai Boss! 🔊"
@@ -254,7 +275,8 @@ object OfflineReflexEngine {
             }
             if (percent != null) {
                 val args = JsonObject().apply { addProperty("percent", percent) }
-                val result = if (execute) IshaToolRegistry.executeTool(context, "set_brightness", args) else JsonObject().apply { addProperty("status", "success") }
+                val result = if (execute) ExecutionEngine.executeTool(context, "set_brightness", args) else JsonObject().apply { addProperty("status", "success") }
+                if (execute && !isSuccess(result)) return OfflineReflexResult("set_brightness", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                 val success = isSuccess(result)
                 val resp = if (success) {
                     "Screen brightness $percent% par set kar di hai Boss! ☀️"
@@ -283,7 +305,8 @@ object OfflineReflexEngine {
         if (isWifiToggle) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("disconnect") || clean.contains("disable")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "toggle_wifi", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "toggle_wifi", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_wifi", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (success) {
                 if (!isOff) "WiFi on kar diya hai Boss! 📶" else "WiFi band kar diya hai Boss!"
@@ -297,7 +320,8 @@ object OfflineReflexEngine {
         if (clean.contains("bluetooth")) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("disconnect")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "toggle_bluetooth", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "toggle_bluetooth", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_bluetooth", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (success) {
                 if (!isOff) "Bluetooth chalu kar diya hai Boss! ᛒ" else "Bluetooth band kar diya hai Boss!"
@@ -311,7 +335,8 @@ object OfflineReflexEngine {
         if (clean.contains("hotspot")) {
             val isOff = clean.contains("band") || clean.contains("off")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "toggle_hotspot", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "toggle_hotspot", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_hotspot", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (success) {
                 if (!isOff) "Hotspot shuru kar diya hai Boss! 📶" else "Hotspot band kar diya hai Boss!"
@@ -325,7 +350,8 @@ object OfflineReflexEngine {
         if (clean.contains("siren")) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("roko") || clean.contains("stop")
             val toolName = if (isOff) "stop_siren" else "play_siren"
-            val result = if (execute) IshaToolRegistry.executeTool(context, toolName, JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, toolName, JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult(toolName, result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (!isOff) "Siren bajna shuru ho gaya hai Boss! 🚨" else "Siren band kar diya hai Boss! 🛑"
             return OfflineReflexResult(toolName, resp, success)
@@ -333,7 +359,8 @@ object OfflineReflexEngine {
 
         // 8. Screenshot
         if (clean.contains("screenshot") || clean.contains("screen shot")) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "take_screenshot", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "take_screenshot", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("take_screenshot", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (success) {
                 "Screenshot le liya hai Boss, gallery me save ho gaya! 📸"
@@ -353,7 +380,8 @@ object OfflineReflexEngine {
                     addProperty("minute", minute)
                     addProperty("message", "AURA Alarm")
                 }
-                val result = if (execute) IshaToolRegistry.executeTool(context, "create_alarm", args) else JsonObject().apply { addProperty("status", "success") }
+                val result = if (execute) ExecutionEngine.executeTool(context, "create_alarm", args) else JsonObject().apply { addProperty("status", "success") }
+                if (execute && !isSuccess(result)) return OfflineReflexResult("create_alarm", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                 val success = isSuccess(result)
                 val minStr = if (minute > 0) ":${minute.toString().padStart(2, '0')}" else ""
                 val resp = if (success) {
@@ -373,7 +401,8 @@ object OfflineReflexEngine {
                     addProperty("seconds", seconds)
                     addProperty("message", "AURA Timer")
                 }
-                val result = if (execute) IshaToolRegistry.executeTool(context, "set_timer", args) else JsonObject().apply { addProperty("status", "success") }
+                val result = if (execute) ExecutionEngine.executeTool(context, "set_timer", args) else JsonObject().apply { addProperty("status", "success") }
+                if (execute && !isSuccess(result)) return OfflineReflexResult("set_timer", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                 val success = isSuccess(result)
                 val mins = seconds / 60
                 val durStr = if (mins > 0) "$mins minute" else "$seconds second"
@@ -411,7 +440,8 @@ object OfflineReflexEngine {
             for ((key, name) in appMap) {
                 if (clean.contains(key)) {
                     val args = JsonObject().apply { addProperty("app_name", name) }
-                    val result = if (execute) IshaToolRegistry.executeTool(context, "open_app", args) else JsonObject().apply { addProperty("status", "success") }
+                    val result = if (execute) ExecutionEngine.executeTool(context, "open_app", args) else JsonObject().apply { addProperty("status", "success") }
+                    if (execute && !isSuccess(result)) return OfflineReflexResult("open_app", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                     val success = isSuccess(result)
                     val resp = if (success) {
                         "${name.replaceFirstChar { it.uppercase() }} open kar diya hai Boss!"
@@ -429,7 +459,8 @@ object OfflineReflexEngine {
         if (isMsgSpeakCmd) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("mat") || clean.contains("stop") || clean.contains("mute")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
-            val result = if (execute) IshaToolRegistry.executeTool(context, "toggle_message_announcements", args) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "toggle_message_announcements", args) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_message_announcements", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val success = isSuccess(result)
             val resp = if (success) {
                 if (isOff) "Incoming message announcements band kar diye hain Boss! Ab message aane par main shant rahungi. 🔕"
@@ -452,7 +483,8 @@ object OfflineReflexEngine {
             ((clean.contains("date") || clean.contains("tareekh") || clean.contains("din")) && (clean.contains("kya") || clean.contains("aaj") || clean.contains("today") || clean.contains("bata")))
         ) && !clean.contains("alarm") && !clean.contains("timer")
         if (isTimeQuery) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "get_current_time", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "get_current_time", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("get_current_time", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val msg = result.get("message")?.asString ?: "Abhi exact time check kar liya hai Boss!"
             return OfflineReflexResult("get_current_time", msg, true)
         }
@@ -479,7 +511,8 @@ object OfflineReflexEngine {
                     addProperty("app_name", app)
                     addProperty("query", songQuery)
                 }
-                val result = if (execute) IshaToolRegistry.executeTool(context, "play_media", args) else JsonObject().apply { addProperty("status", "success") }
+                val result = if (execute) ExecutionEngine.executeTool(context, "play_media", args) else JsonObject().apply { addProperty("status", "success") }
+                if (execute && !isSuccess(result)) return OfflineReflexResult("play_media", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
                 val success = isSuccess(result)
                 val resp = if (success) "$app par \"$songQuery\" play kar rahi hoon Boss! 🎵" else "Boss, $app par gaana chalane me pareshani aayi."
                 return OfflineReflexResult("play_media", resp, success)
@@ -488,14 +521,16 @@ object OfflineReflexEngine {
 
         // 15. Dismiss Screen Popups / Interrupting Ads (Reflex)
         if (clean.contains("popup") || clean.contains("ad hatao") || clean.contains("skip ad") || clean.contains("dialog dismiss") || (clean.contains("hatao") && clean.contains("screen"))) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "dismiss_screen_popups", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "dismiss_screen_popups", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("dismiss_screen_popups", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val msg = result.get("message")?.asString ?: "Screen se popup hata diya gaya hai Boss!"
             return OfflineReflexResult("dismiss_screen_popups", msg, true)
         }
 
         // 16. Daily Briefing (Reflex) - ONLY when user explicitly asks for briefing
         if (clean.contains("briefing") || clean == "morning update" || clean.contains("aaj ka briefing") || clean.contains("daily briefing")) {
-            val result = if (execute) IshaToolRegistry.executeTool(context, "get_daily_briefing", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "get_daily_briefing", JsonObject()) else JsonObject().apply { addProperty("status", "success") }
+            if (execute && !isSuccess(result)) return OfflineReflexResult("get_daily_briefing", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
             val msg = result.get("message")?.asString ?: "Good morning Boss! Aaj ka briefing ready hai."
             return OfflineReflexResult("get_daily_briefing", msg, true)
         }

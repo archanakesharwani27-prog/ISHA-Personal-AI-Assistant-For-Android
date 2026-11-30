@@ -1,37 +1,92 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isOwner(userId) {
-      return (request.auth != null && request.auth.uid == userId) ||
-             userId.matches('guest_.*') ||
-             userId.matches('user_.*') ||
-             userId.matches('google_.*') ||
-             userId.matches('local_.*');
+    function owner(uid) {
+      return request.auth != null && request.auth.uid == uid;
     }
 
-    // User presence, profiles, devices, chats, contacts, and cross-device command queue
-    match /users/{userId} {
-      allow read, write: if isOwner(userId);
+    // Existing profile, presence, chat, contacts and clipboard data.
+    // The legacy device inbox has no allow rule.
+    match /users/{uid} {
+      allow read, write: if owner(uid);
+      match /devices/{id} {
+        allow read, write: if owner(uid);
+      }
+      match /{collection}/{doc}/{rest=**} {
+        allow read, write: if owner(uid) && collection in ['chats', 'sessions', 'contacts', 'shared_clipboard'];
+      }
+    }
 
-      // Specific security rule for cross-device inbox commands
-      match /devices/{deviceId}/inbox/{commandId} {
-        allow read: if isOwner(userId);
-        allow create: if isOwner(userId) &&
-                         request.resource.data.action is string &&
-                         request.resource.data.status in ['PENDING', 'EXECUTING'];
-        allow update: if isOwner(userId) &&
-                         request.resource.data.status in ['PENDING', 'EXECUTING', 'COMPLETED', 'FAILED'];
-        allow delete: if isOwner(userId);
+    // Installation public key, bilateral signed approvals and signed routine queue.
+    // The Android receiver verifies signatures against locally approved public keys.
+    match /pairedAccounts/{uid} {
+      function paired(source, target) {
+        return source != target &&
+          exists(/databases/$(database)/documents/pairedAccounts/$(uid)/installations/$(source)/approvals/$(target)) &&
+          exists(/databases/$(database)/documents/pairedAccounts/$(uid)/installations/$(target)/approvals/$(source));
       }
 
-      // Universal cloud clipboard bridge
-      match /shared_clipboard/{docId} {
-        allow read, write: if isOwner(userId);
+      match /installations/{id} {
+        function validKey(d) {
+          return d.keys().hasOnly(['key']) && d.key is string && d.key.size() >= 80 && d.key.size() <= 256;
+        }
+        allow read: if owner(uid);
+        allow create: if owner(uid) && validKey(request.resource.data);
+        allow update: if owner(uid) && validKey(request.resource.data) && request.resource.data == resource.data;
+
+        match /approvals/{peer} {
+          function validApproval(d) {
+            return peer != id && d.keys().hasOnly(['nonce', 'signature']) &&
+              d.nonce is string && d.nonce.size() == 36 &&
+              d.signature is string && d.signature.size() >= 80 && d.signature.size() <= 128;
+          }
+          allow read, delete: if owner(uid);
+          allow create, update: if owner(uid) && validApproval(request.resource.data);
+        }
+
+        match /commands/{command} {
+          function validCommand(d) {
+            return d.keys().hasOnly(['source', 'target', 'steps', 'pair', 'created', 'expires',
+                    'signature', 'status', 'cursor', 'result']) &&
+              command.size() == 36 && d.source is string && d.source.size() > 0 && d.source.size() <= 128 &&
+              d.target == id && d.steps is string && d.steps.size() > 0 && d.steps.size() <= 1400 &&
+              d.pair is string && d.pair.size() == 73 && d.created is timestamp && d.expires is timestamp &&
+              d.signature is string && d.signature.size() >= 80 && d.signature.size() <= 128 &&
+              d.status in ['PENDING', 'LOCKED', 'RUNNING', 'FAILED', 'COMPLETED'] &&
+              d.cursor is int && d.cursor >= 0 && d.cursor <= 8 &&
+              d.result is string && d.result.size() <= 4096;
+          }
+
+          function validTransition(before, after) {
+            return (before.status == 'PENDING' && after.status == 'LOCKED' && before.cursor == after.cursor) ||
+              (before.status in ['PENDING', 'LOCKED'] && after.status == 'RUNNING' && before.cursor == after.cursor) ||
+              (before.status == 'RUNNING' && after.status in ['PENDING', 'FAILED', 'COMPLETED'] &&
+                after.cursor == before.cursor + 1);
+          }
+          allow read: if owner(uid);
+          allow create: if owner(uid) && validCommand(request.resource.data) &&
+            paired(request.resource.data.source, id) &&
+            request.resource.data.created == request.time &&
+            request.resource.data.expires > request.time &&
+            request.resource.data.expires <= request.time + duration.value(5, 'm') &&
+            request.resource.data.status == 'PENDING' && request.resource.data.cursor == 0 &&
+            request.resource.data.result == '';
+          allow update: if owner(uid) && validCommand(request.resource.data) &&
+            paired(resource.data.source, id) && resource.data.expires > request.time &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cursor', 'result']) &&
+            validTransition(resource.data, request.resource.data);
+        }
       }
 
-      // All remaining subcollections (devices, chats, contacts)
-      match /{allSubcollections=**} {
-        allow read, write: if isOwner(userId);
+      match /sent/{command} {
+        function validSent(d) {
+          return d.keys().hasOnly(['source', 'target', 'label']) &&
+            d.source is string && d.target is string &&
+            d.label is string && d.label.size() <= 128 && command.size() == 36;
+        }
+        allow read: if owner(uid);
+        allow create: if owner(uid) && validSent(request.resource.data) &&
+          paired(request.resource.data.source, request.resource.data.target);
       }
     }
   }

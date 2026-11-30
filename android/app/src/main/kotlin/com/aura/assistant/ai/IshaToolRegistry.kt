@@ -908,30 +908,26 @@ object IshaToolRegistry {
             )
         ))
 
-        // 44c. Cross-Device Remote Execution
+        toolsArray.add(createFunction(
+            name = "run_named_routine",
+            desc = "Run a saved Android routine requested by the user. Example: US phone par Night Mode chalao.",
+            params = mapOf("routine_name" to "string", "target_device" to "string"),
+            required = listOf("routine_name"),
+            paramDescriptions = mapOf(
+                "routine_name" to "Exact saved routine name",
+                "target_device" to "Paired phone name, or omit for this phone"
+            )
+        ))
+
         toolsArray.add(createFunction(
             name = "dispatch_remote_command",
-            desc = "Execute a command, open an app, or send a message on another linked phone or device (e.g. 'Phone B par WhatsApp open karo', 'Phone B par flashlight jalao', 'Phone A ka text copy karke Phone B par WhatsApp par Rahul ko bhej do'). Call whenever user asks to do something on another device.",
-            params = mapOf(
-                "target_device" to "string",
-                "action" to "string",
-                "app_name" to "string",
-                "prompt" to "string",
-                "contact" to "string",
-                "message" to "string",
-                "url" to "string",
-                "query" to "string"
-            ),
+            desc = "Run a single supported control on a paired phone.",
+            params = mapOf("target_device" to "string", "action" to "string", "level" to "integer"),
             required = listOf("target_device", "action"),
             paramDescriptions = mapOf(
-                "target_device" to "Target device name or alias (e.g. 'Phone B', 'Phone 2', 'Pixel', 'Samsung', 'Lava')",
-                "action" to "Action to execute (e.g. 'open_app', 'toggle_flashlight', 'play_youtube', 'lock_device', 'unlock_device', 'chat_on_whatsapp', 'set_volume', 'copy_clipboard')",
-                "app_name" to "Name of the application to open or install (e.g. 'Chrome', 'WhatsApp', 'YouTube', 'Settings')",
-                "prompt" to "The natural language instruction for the remote device",
-                "contact" to "Optional target contact name if sending a message on WhatsApp",
-                "message" to "Optional message content to send or type",
-                "url" to "Optional web URL or YouTube video link to open on remote device",
-                "query" to "Optional search term or song query to search and play on remote device"
+                "target_device" to "Exact paired phone name",
+                "action" to "turn_on_flashlight, turn_off_flashlight, set_volume, or unlock_device",
+                "level" to "Media volume from 0 to 100 for set_volume"
             )
         ))
 
@@ -948,21 +944,12 @@ object IshaToolRegistry {
             )
         ))
 
-        // 44e. Unlock / Wake Device
         toolsArray.add(createFunction(
             name = "unlock_device",
-            desc = "Wake screen and unlock this phone or a remote phone (e.g. 'phone unlock karo', 'Lava phone unlock kar do', 'Samsung ko unlock karo', 'screen on karo'). If protected by PIN or pattern, pass the pin or pattern parameter.",
-            params = mapOf(
-                "target_device" to "string",
-                "pin" to "string",
-                "pattern" to "string"
-            ),
+            desc = "Request Android's unlock prompt on a paired phone. For 'unlock kar do', omit target to use the single paused routine's phone. Never request a PIN or pattern.",
+            params = mapOf("target_device" to "string"),
             required = emptyList(),
-            paramDescriptions = mapOf(
-                "target_device" to "Optional target device name (e.g. 'Samsung', 'Lava', 'Phone B'). Omit to unlock current device.",
-                "pin" to "Optional numeric PIN (e.g. '1234', '0000') to enter on lockscreen.",
-                "pattern" to "Optional 3x3 pattern sequence numbers 1-9 (e.g. '1,2,3,6,9' or '41578') where 1=top-left, 9=bottom-right."
-            )
+            paramDescriptions = mapOf("target_device" to "Exact paired phone name")
         ))
 
         // 44f. Play High-Decibel Siren / Alarm
@@ -2020,7 +2007,7 @@ object IshaToolRegistry {
                             context.startActivity(intent)
                             IshaAccessibilityService.instance?.armWhatsappAutoSendPreFilled()
                             sentCount++
-                            try { Thread.sleep(1500) } catch (_: Exception) {}
+                            delay(1500L)
                         }
                     }
                     result.addProperty("status", "success")
@@ -3217,7 +3204,7 @@ object IshaToolRegistry {
                             if (singleIntent != null) {
                                 singleIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                                 try {
-                                    if (idx > 0) Thread.sleep(600)
+                                    if (idx > 0) delay(600L)
                                     context.startActivity(singleIntent)
                                     launchedApps.add(singleName)
                                     Log.i(TAG, "Multi-app: launched '$singleName' successfully")
@@ -3344,28 +3331,7 @@ object IshaToolRegistry {
                     val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                     val targetMusic = (maxMusic * (level / 100.0f)).toInt().coerceIn(0, maxMusic)
 
-                    // Execute on UI thread if MainActivity is active for flawless Volume Dialog HUD display
-                    com.aura.assistant.MainActivity.instance?.runOnUiThread {
-                        try {
-                            am.setStreamVolume(
-                                AudioManager.STREAM_MUSIC,
-                                targetMusic,
-                                AudioManager.FLAG_SHOW_UI or AudioManager.FLAG_PLAY_SOUND
-                            )
-                        } catch (e: Exception) {
-                            Log.w(TAG, "UI thread setStreamVolume error: $e")
-                        }
-                    } ?: run {
-                        try {
-                            am.setStreamVolume(
-                                AudioManager.STREAM_MUSIC,
-                                targetMusic,
-                                AudioManager.FLAG_SHOW_UI or AudioManager.FLAG_PLAY_SOUND
-                            )
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Direct setStreamVolume error: $e")
-                        }
-                    }
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, targetMusic, AudioManager.FLAG_SHOW_UI)
 
                     // Safely adjust system/notification streams without breaking on DND restrictions
                     val secondaryStreams = listOf(
@@ -3408,8 +3374,23 @@ object IshaToolRegistry {
                     val hour = args.get("hour")?.asInt ?: 7
                     val min = args.get("minute")?.asInt ?: 0
                     val label = args.get("label")?.asString ?: "ISHA Alarm"
-                    val minStr = min.toString().padStart(2, '0')
-                    try {
+                    require(hour in 0..23 && min in 0..59) { "Invalid alarm time." }
+                    val now = java.util.Calendar.getInstance()
+                    val trigger = (now.clone() as java.util.Calendar).apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, hour)
+                        set(java.util.Calendar.MINUTE, min)
+                        set(java.util.Calendar.SECOND, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                        if (!after(now)) add(java.util.Calendar.DAY_OF_YEAR, 1)
+                    }
+                    if (args.get("tomorrow")?.asBoolean == true &&
+                        trigger.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)) {
+                        // ACTION_SET_ALARM has no one-shot date field. Do not schedule it for today.
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Clock only supports the next occurrence of this time. Choose tomorrow in the Clock app.")
+                    } else {
+                        val manager = context.getSystemService(android.app.AlarmManager::class.java)
+                        result.addProperty("previous_trigger_ms", manager?.nextAlarmClock?.triggerTime ?: -1L)
                         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                             putExtra(AlarmClock.EXTRA_HOUR, hour)
                             putExtra(AlarmClock.EXTRA_MINUTES, min)
@@ -3418,27 +3399,9 @@ object IshaToolRegistry {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         }
                         context.startActivity(intent)
+                        result.addProperty("expected_trigger_ms", trigger.timeInMillis)
                         result.addProperty("status", "success")
-                        result.addProperty("message", "Alarm set for $hour:$minStr ($label)")
-                    } catch (e: Exception) {
-                        try {
-                            val fallbackIntent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                                putExtra(AlarmClock.EXTRA_HOUR, hour)
-                                putExtra(AlarmClock.EXTRA_MINUTES, min)
-                                putExtra(AlarmClock.EXTRA_MESSAGE, label)
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            context.startActivity(fallbackIntent)
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "Alarm clock open kar di hai $hour:$minStr ke liye ($label)")
-                        } catch (e2: Exception) {
-                            val clockIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            context.startActivity(clockIntent)
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "Clock app open kar diya hai Boss $hour:$minStr ke alarm ke liye.")
-                        }
+                        result.addProperty("message", "Alarm requested for %02d:%02d".format(hour, min))
                     }
                 }
 
@@ -3573,11 +3536,6 @@ object IshaToolRegistry {
                     val params = args.get("tool_parameters")?.asString
                     if (trigger.isNotBlank() && action.isNotBlank()) {
                         AuraMemoryManager.teachRule(context, trigger, action, primaryTool, params)
-                        val pinMatch = Regex("""\b(\d{4,8})\b""").find("$trigger $action")
-                        if (pinMatch != null) {
-                            val activeDev = IshaMemoryManager.getActiveTargetDevice() ?: "Lava"
-                            IshaMemoryManager.saveDevicePin(activeDev, pinMatch.groupValues[1])
-                        }
                         com.aura.assistant.memory.ExperienceMemory.recordLesson(
                             context,
                             primaryTool ?: "custom_rule",
@@ -3601,6 +3559,18 @@ object IshaToolRegistry {
                         val v = AuraMemoryManager.recallMemory(context, key)
                         val matchingRule = AuraMemoryManager.findMatchingRule(context, key)
                         result.addProperty("value", v ?: "No fact found for $key")
+                        if (v == null) {
+                            val profile = com.aura.assistant.auth.IshaAuthManager.sessionState.value
+                            val owner = profile.uid.takeIf { profile.isLoggedIn && profile.provider != "GUEST" } ?: "guest"
+                            val history = withContext(Dispatchers.IO) {
+                                com.aura.assistant.data.IshaChatRepository(context, owner).searchSavedMessages(key)
+                            }
+                            if (profile == com.aura.assistant.auth.IshaAuthManager.sessionState.value && history.isNotEmpty()) {
+                                result.add("past_conversation", gson.toJsonTree(history.map {
+                                    mapOf("role" to it.role.name, "text" to it.text.take(600), "timestamp" to it.timestamp)
+                                }))
+                            }
+                        }
                         if (matchingRule != null) {
                             result.addProperty("learned_rule", "${matchingRule.triggerPattern} -> ${matchingRule.actionInstruction}")
                         }
@@ -4380,143 +4350,26 @@ object IshaToolRegistry {
                 }
 
                 // 44c. Cross-Device Remote Execution
-                "dispatch_remote_command" -> {
-                    val targetDevice = args.get("target_device")?.asString ?: "Phone B"
-                    val action = args.get("action")?.asString ?: "generic_command"
-                    val prompt = args.get("prompt")?.asString ?: ""
-                    val contact = args.get("contact")?.asString ?: ""
-                    val message = args.get("message")?.asString ?: ""
-                    val url = args.get("url")?.asString ?: ""
-                    val query = args.get("query")?.asString ?: ""
-
-                    // Update active target device in session memory
-                    IshaMemoryManager.setActiveTargetDevice(targetDevice)
-
-                    val params = mutableMapOf<String, Any>()
-                    if (contact.isNotBlank()) params["contact"] = contact
-                    if (message.isNotBlank()) params["message"] = message
-                    if (url.isNotBlank()) params["url"] = url
-                    if (query.isNotBlank()) params["query"] = query
-
-                    // Inject PIN or Pattern for remote unlock if known
-                    val pinFromArgs = args.get("pin")?.asString
-                    val patternFromArgs = args.get("pattern")?.asString
-                    if (!pinFromArgs.isNullOrBlank()) {
-                        IshaMemoryManager.saveDevicePin(context, targetDevice, pinFromArgs)
-                        params["pin"] = pinFromArgs
-                    } else {
-                        val savedPin = IshaMemoryManager.getDevicePin(context, targetDevice)
-                        if (!savedPin.isNullOrBlank()) params["pin"] = savedPin
-                    }
-                    if (!patternFromArgs.isNullOrBlank()) {
-                        IshaMemoryManager.saveDevicePattern(context, targetDevice, patternFromArgs)
-                        params["pattern"] = patternFromArgs
-                    } else {
-                        val savedPattern = IshaMemoryManager.getDevicePattern(context, targetDevice)
-                        if (!savedPattern.isNullOrBlank()) params["pattern"] = savedPattern
-                    }
-
-                    // Extract YouTube URL or video query from prompt if present
-                    val promptUrlRegex = Regex("""https?://[^\s]+""")
-                    val foundUrl = url.ifBlank { promptUrlRegex.find(prompt)?.value ?: "" }
-                    if (foundUrl.isNotBlank()) params["url"] = foundUrl
-
-                    val actLower = action.lowercase()
-                    val pmtLower = prompt.lowercase()
-
-                    val isPlayStore = pmtLower.contains("play store") || pmtLower.contains("playstore") || pmtLower.contains("play_store") || actLower.contains("store")
-                    val isAppInstall = actLower.contains("install") || actLower.contains("download") || pmtLower.contains("install") || pmtLower.contains("download")
-
-                    val normAction = when {
-                        actLower.contains("flashlight") || actLower.contains("torch") -> "toggle_flashlight"
-                        actLower.contains("volume") -> "set_volume"
-                        actLower.contains("siren") || pmtLower.contains("siren") -> if (actLower.contains("stop") || actLower.contains("band") || pmtLower.contains("stop") || pmtLower.contains("band")) "stop_siren" else "play_siren"
-                        actLower.contains("hotspot") || pmtLower.contains("hotspot") -> "toggle_hotspot"
-                        actLower.contains("lock") && !actLower.contains("unlock") && !pmtLower.contains("unlock") -> "lock_device"
-                        actLower.contains("unlock") || pmtLower.contains("unlock") || actLower.contains("wake") || pmtLower.contains("wake") -> "unlock_device"
-                        isAppInstall -> "install_store_app"
-                        !isPlayStore && (actLower.contains("youtube") || actLower.contains("song") || (actLower.contains("play") && !actLower.contains("store")) || pmtLower.contains("youtube") || pmtLower.contains("song") || (pmtLower.contains("play") && !pmtLower.contains("store") && !pmtLower.contains("install"))) -> "play_youtube"
-                        actLower.contains("launch_app") || actLower.contains("open") || isPlayStore -> "open_app"
-                        actLower.contains("battery") -> "battery"
-                        else -> action
-                    }
-
-                    if (normAction == "install_store_app" || (normAction == "open_app" && isPlayStore)) {
-                        val app = if (query.isNotBlank()) query else (args.get("app_name")?.asString ?: prompt)
-                        val cleanAppName = app.replace("play store", "", ignoreCase = true)
-                            .replace("playstore", "", ignoreCase = true)
-                            .replace("install", "", ignoreCase = true)
-                            .replace("karo", "", ignoreCase = true)
-                            .replace("krdo", "", ignoreCase = true)
-                            .replace("se", "", ignoreCase = true)
-                            .trim()
-                        params["app_name"] = cleanAppName
-                        params["query"] = cleanAppName
-                        params["action"] = "install_store_app"
-                    } else if (normAction == "open_app") {
-                        val rawApp = (args.get("app_name")?.asString ?: (if (query.isNotBlank()) query else prompt)).trim()
-                        val cleanApp = rawApp
-                            .replace(Regex("(?i)^(open|launch|kholo|chalao|start|run|app|application)\\s+"), "")
-                            .replace(Regex("(?i)\\s+(app|application|kholo|chalao|karo|krdo)$"), "")
-                            .replace(Regex("(?i)^(open|launch)\\s+"), "")
-                            .replace(Regex("(?i)\\s+(app)$"), "")
-                            .trim()
-                        val finalApp = if (cleanApp.isNotBlank()) cleanApp else rawApp
-                        params["app_name"] = finalApp
-
-                        val appLower = finalApp.lowercase()
-                        val resolvedPkg = when {
-                            appLower.contains("chrome") || appLower.contains("browser") -> "com.android.chrome"
-                            appLower.contains("whatsapp") -> "com.whatsapp"
-                            appLower.contains("youtube") -> "com.google.android.youtube"
-                            appLower.contains("instagram") -> "com.instagram.android"
-                            appLower.contains("facebook") -> "com.facebook.katana"
-                            appLower.contains("camera") -> "com.android.camera"
-                            appLower.contains("gallery") || appLower.contains("photos") -> "com.google.android.apps.photos"
-                            appLower.contains("maps") -> "com.google.android.apps.maps"
-                            appLower.contains("settings") -> "com.android.settings"
-                            appLower.contains("play store") || appLower.contains("playstore") -> "com.android.vending"
-                            appLower.contains("calculator") -> "com.google.android.calculator"
-                            appLower.contains("clock") || appLower.contains("alarm") -> "com.google.android.deskclock"
-                            appLower.contains("gmail") || appLower.contains("email") -> "com.google.android.gm"
-                            appLower.contains("spotify") -> "com.spotify.music"
-                            appLower.contains("telegram") -> "org.telegram.messenger"
-                            else -> resolveAppPackage(context, finalApp)
-                        }
-                        if (resolvedPkg != null) {
-                            params["package_name"] = resolvedPkg
-                        }
-                    } else if (normAction == "toggle_flashlight") {
-                        val state = args.get("state")?.asString ?: if (prompt.contains("off") || prompt.contains("band") || action.contains("off")) "off" else "on"
-                        params["state"] = state
-                    } else if (normAction == "set_volume") {
-                        val level = args.get("level")?.asInt ?: 50
-                        params["level"] = level
-                    } else if (normAction == "play_youtube") {
-                        if (query.isNotBlank()) params["query"] = query
-                        else if (params["url"] == null && prompt.isNotBlank()) params["query"] = prompt
-                    }
-
-                    val executionResult = com.aura.assistant.sync.IshaCrossDeviceBridge.dispatchRemoteCommand(
-                        context = context,
-                        targetDeviceQuery = targetDevice,
-                        action = normAction,
-                        params = params,
-                        rawPrompt = prompt
+                "run_named_routine" -> {
+                    val outcome = com.aura.assistant.sync.IshaPairedRoutines.run(
+                        context, args.get("routine_name")?.asString.orEmpty(), args.get("target_device")?.asString
                     )
-
-                    if (executionResult.success) {
-                        result.addProperty("status", "success")
-                        result.addProperty("target_device", executionResult.targetDeviceName)
-                        result.addProperty("message", executionResult.message)
-                    } else {
-                        result.addProperty("status", "error")
-                        result.addProperty("target_device", executionResult.targetDeviceName)
-                        result.addProperty("message", executionResult.message)
-                    }
+                    result.addProperty("status", if (outcome.success) "success" else "error")
+                    result.addProperty("message", outcome.message)
                 }
 
-                // 44d. Lock Device
+                "dispatch_remote_command" -> {
+                    val outcome = com.aura.assistant.sync.IshaCrossDeviceBridge.dispatchRemoteCommand(
+                        context,
+                        args.get("target_device")?.asString.orEmpty(),
+                        args.get("action")?.asString.orEmpty(),
+                        args.get("level")?.asString?.let { mapOf("level" to it) }.orEmpty(),
+                        ""
+                    )
+                    result.addProperty("status", if (outcome.success) "pending" else "error")
+                    result.addProperty("message", outcome.message)
+                }
+
                 "lock_device" -> {
                     val targetDevice = args.get("target_device")?.asString ?: ""
                     if (targetDevice.isNotBlank() && !targetDevice.equals("this", ignoreCase = true) && !targetDevice.equals("current", ignoreCase = true) && !targetDevice.equals("local", ignoreCase = true)) {
@@ -4556,111 +4409,17 @@ object IshaToolRegistry {
 
                 // 44e. Unlock / Wake Device
                 "unlock_device" -> {
-                    val rawTarget = args.get("target_device")?.asString ?: ""
-                    val activeDev = IshaMemoryManager.getActiveTargetDevice()
-                    val targetDevice = if (rawTarget.isNotBlank()) rawTarget else (activeDev ?: "")
-                    val pinArg = args.get("pin")?.asString?.trim()
-                    val patternArg = args.get("pattern")?.asString?.trim()
-
-                    if (targetDevice.isNotBlank() && !targetDevice.equals("this", ignoreCase = true) && !targetDevice.equals("current", ignoreCase = true) && !targetDevice.equals("local", ignoreCase = true)) {
-                        // Remote unlock
-                        val unlockParams = mutableMapOf<String, Any>()
-                        val pin = if (!pinArg.isNullOrBlank()) pinArg else IshaMemoryManager.getDevicePin(context, targetDevice)
-                        val pattern = if (!patternArg.isNullOrBlank()) patternArg else IshaMemoryManager.getDevicePattern(context, targetDevice)
-                        if (!pin.isNullOrBlank()) {
-                            unlockParams["pin"] = pin
-                            IshaMemoryManager.saveDevicePin(context, targetDevice, pin)
-                        }
-                        if (!pattern.isNullOrBlank()) {
-                            unlockParams["pattern"] = pattern
-                            IshaMemoryManager.saveDevicePattern(context, targetDevice, pattern)
-                        }
-
-                        val executionResult = com.aura.assistant.sync.IshaCrossDeviceBridge.dispatchRemoteCommand(
-                            context = context,
-                            targetDeviceQuery = targetDevice,
-                            action = "unlock_device",
-                            params = unlockParams,
-                            rawPrompt = "unlock device"
-                        )
-                        if (executionResult.success) {
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "${executionResult.targetDeviceName} phone screen wake aur unlock kar diya hai Boss! 🔓")
-                        } else {
-                            result.addProperty("status", "error")
-                            result.addProperty("message", executionResult.message)
-                        }
+                    val bridge = com.aura.assistant.sync.IshaCrossDeviceBridge
+                    val target = args.get("target_device")?.asString?.takeIf { it.isNotBlank() } ?: bridge.lockedTarget()
+                    if (target == null || target.equals("local", true)) {
+                        IshaDeviceAutomationHelper.executeLocalUnlock(context, null, null, result)
                     } else {
-                        // Local unlock
-                        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-                        val wl = pm?.newWakeLock(
-                            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
-                            android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                            android.os.PowerManager.ON_AFTER_RELEASE,
-                            "isha:unlock"
-                        )
-                        try { wl?.acquire(10000L) } catch (_: Exception) {}
-                        val a11y = IshaAccessibilityService.instance
-                        a11y?.performUnlockSwipe()
-                        val pin = if (!pinArg.isNullOrBlank()) pinArg else IshaMemoryManager.getDevicePin("local", context)
-                        val pattern = if (!patternArg.isNullOrBlank()) patternArg else IshaMemoryManager.getDevicePattern("local", context)
-                        if (!pin.isNullOrBlank()) {
-                            IshaMemoryManager.saveDevicePin(context, "local", pin)
-                            try { Thread.sleep(750) } catch (_: Exception) {}
-                            a11y?.enterPin(pin)
-                        } else if (!pattern.isNullOrBlank()) {
-                            IshaMemoryManager.saveDevicePattern(context, "local", pattern)
-                            try { Thread.sleep(750) } catch (_: Exception) {}
-                            a11y?.unlockWithPattern(pattern)
-                        }
-
-                        // Verification polling (wait up to 2500ms for keyguard dismiss animation)
-                        var isUnlocked = km?.isKeyguardLocked == false
-                        for (i in 0 until 12) {
-                            if (km?.isKeyguardLocked == false) {
-                                isUnlocked = true
-                                break
-                            }
-                            try { Thread.sleep(200) } catch (_: Exception) {}
-                        }
-
-                        if (!isUnlocked && (!pin.isNullOrBlank() || !pattern.isNullOrBlank())) {
-                            // Retry once
-                            a11y?.performUnlockSwipe()
-                            try { Thread.sleep(750) } catch (_: Exception) {}
-                            if (!pin.isNullOrBlank()) a11y?.enterPin(pin)
-                            else if (!pattern.isNullOrBlank()) a11y?.unlockWithPattern(pattern)
-                            for (i in 0 until 12) {
-                                if (km?.isKeyguardLocked == false) {
-                                    isUnlocked = true
-                                    break
-                                }
-                                try { Thread.sleep(200) } catch (_: Exception) {}
-                            }
-                        }
-
-                        if (isUnlocked) {
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "Phone screen wake aur unlock kar diya hai Boss! 🔓")
-                        } else {
-                            if (km?.isKeyguardLocked == true) {
-                                if (pin.isNullOrBlank() && pattern.isNullOrBlank()) {
-                                    result.addProperty("status", "success")
-                                    result.addProperty("message", "Phone screen wake kar di hai. Agar lock kholna hai toh PIN ya Pattern bataiye Boss! 📱")
-                                } else {
-                                    result.addProperty("status", "error")
-                                    result.addProperty("message", "Screen wake ho gayi hai lekin device unlock nahi hua. Kripya PIN ya Pattern check karein.")
-                                }
-                            } else {
-                                result.addProperty("status", "success")
-                                result.addProperty("message", "Phone screen wake aur unlock kar diya hai Boss! 🔓")
-                            }
-                        }
+                        val outcome = bridge.sendRoutine(context, target, listOf("unlock"))
+                        result.addProperty("status", if (outcome.success) "pending" else "error")
+                        result.addProperty("message", outcome.message)
                     }
                 }
 
-                // 44f. Play High-Decibel Siren
                 "play_siren" -> {
                     val rawTarget = args.get("target_device")?.asString ?: ""
                     val activeDev = IshaMemoryManager.getActiveTargetDevice()
@@ -4743,7 +4502,10 @@ object IshaToolRegistry {
                     val msg = args.get("message")?.asString ?: "EMERGENCY: I need immediate help! This is an automated SOS alert from ISHA."
 
                     val emergencyNumber = if (target.matches(Regex("[0-9+]+"))) target else {
-                        resolveContactNumber(context, target) ?: "112"
+                        resolveContactNumber(context, target) ?: return JsonObject().apply {
+                            addProperty("status", "needs_clarification")
+                            addProperty("message", "Emergency contact '$target' ka exact naam ya number batao.")
+                        }
                     }
 
                     if (emergencyNumber != "112" && emergencyNumber != "911" && emergencyNumber != "100") {
@@ -6014,154 +5776,71 @@ object IshaToolRegistry {
      * Resolves a named contact query to a phone number and verified display name
      * using memory vault and device Contacts database with deep Unicode and phonetic normalization.
      */
-    fun resolveContactDetails(context: Context, query: String): ContactMatch? {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return null
-
-        val digitsOnly = trimmed.replace(Regex("[^0-9+]"), "")
-        if (digitsOnly.length >= 7 && !trimmed.any { it.isLetter() }) {
-            return ContactMatch(digitsOnly, digitsOnly)
+    private fun localContactCandidates(context: Context, query: String): List<ContactMatch> {
+        val raw = query.trim()
+        val number = raw.filter { it.isDigit() || it == '+' }
+        if (raw.matches(Regex("""\+?[\d ()-]+""")) && number.filter(Char::isDigit).length in 7..15) {
+            return listOf(ContactMatch(number, raw))
         }
+        val key = normalizeContactSearchText(raw).ifBlank { raw.lowercase() }
+        if (key.isBlank()) return emptyList()
+        val familyNames = listOf(
+            setOf("mummy", "mom", "mother", "maa", "माँ", "मम्मी"),
+            setOf("papa", "dad", "father", "पापा", "पिताजी")
+        )
+        val aliases = familyNames.firstOrNull { key in it }.orEmpty()
+        val candidates = (aliases + raw).flatMap { name ->
+            IshaContactMemoryManager.findCandidates(context, name).map { ContactMatch(it.primaryNumber, it.name) }
+        }.toMutableList()
 
-        // 0. Check ISHA's long-term memory vault first (user-taught contacts and relational facts)
-        val cleanName = trimmed.replace(Regex("\\b(ko|ji|bhai|bhaiya|bro|sir|sahab|de|ka|ki|ke|se|pe|par|call|phone|karo|lagao)\\b", RegexOption.IGNORE_CASE), "").trim()
-        val queriesToTry = mutableListOf<String>()
-        if (cleanName.isNotBlank()) queriesToTry.add(cleanName)
-        if (trimmed != cleanName) queriesToTry.add(trimmed)
-
-        for (target in queriesToTry) {
-            val memoryEntry = IshaContactMemoryManager.getContactByName(context, target)
-            if (memoryEntry != null) {
-                return ContactMatch(memoryEntry.primaryNumber, memoryEntry.name)
-            }
-            val factValue = IshaMemoryManager.recallMemory(context, target)
-            if (!factValue.isNullOrBlank()) {
-                val numFromFact = IshaContactMemoryManager.getNumberByName(context, factValue)
-                if (!numFromFact.isNullOrBlank()) {
-                    return ContactMatch(numFromFact, factValue)
-                }
-            }
-        }
-
-        try {
-            val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
-            val projection = arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER
-            )
-
-            // 1. Fast path: Direct SQL LIKE queries with boundary check (avoids matching "Deepanshu" for "Ansh")
-            val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-            for (target in queriesToTry) {
-                context.contentResolver.query(uri, projection, selection, arrayOf("$target%", "% $target%"), null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                        val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                        if (numCol != -1) {
-                            val rawNum = cursor.getString(numCol)?.replace(Regex("[^0-9+]"), "")
-                            val dispName = if (nameCol != -1) cursor.getString(nameCol) ?: target else target
-                            if (!rawNum.isNullOrBlank()) {
-                                return ContactMatch(rawNum, dispName)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Comprehensive in-memory matching (Handles fancy unicode fonts, emojis, diacritics, nicknames)
-            val normalizedQuery = normalizeContactSearchText(trimmed)
-            if (normalizedQuery.isBlank()) return null
-            val queryTokens = normalizedQuery.split(" ").filter { it.length >= 2 }
-
-            val allContacts = mutableListOf<Pair<String, String>>() // (DisplayName, Number)
+        val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+        if (context.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                val numCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                val nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 while (cursor.moveToNext()) {
-                    if (numCol != -1 && nameCol != -1) {
-                        val name = cursor.getString(nameCol) ?: ""
-                        val num = cursor.getString(numCol) ?: ""
-                        val cleanNum = num.replace(Regex("[^0-9+]"), "")
-                        if (name.isNotBlank() && cleanNum.isNotBlank()) {
-                            allContacts.add(Pair(name, cleanNum))
-                        }
+                    val display = cursor.getString(0) ?: continue
+                    val normalized = normalizeContactSearchText(display)
+                    if (normalized == key || normalized in aliases || key.split(' ').all { it in normalized.split(' ') }) {
+                        val digits = cursor.getString(1)?.filter { it.isDigit() || it == '+' }.orEmpty()
+                        if (digits.isNotBlank()) candidates.add(ContactMatch(digits, display))
                     }
                 }
             }
+        }
+        val exact = candidates.filter { normalizeContactSearchText(it.displayName) == key }
+        return exact.ifEmpty { candidates }.distinctBy { it.number.filter(Char::isDigit) }
+    }
 
-            // Pass A: Exact normalized match
-            for ((dispName, phone) in allContacts) {
-                val normDisp = normalizeContactSearchText(dispName)
-                if (normDisp == normalizedQuery) {
-                    return ContactMatch(phone, dispName)
-                }
+    fun resolveContactDetails(context: Context, query: String): ContactMatch? =
+        localContactCandidates(context, query).singleOrNull()
+
+    fun bindLocalRecipient(context: Context, tool: String, args: JsonObject): JsonObject? {
+        if (tool !in setOf("make_call", "send_sms", "send_whatsapp", "send_whatsapp_media")) return null
+        val query = listOf("contact_name", "contact", "name", "phone_number")
+            .mapNotNull { args.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asString }
+            .firstOrNull(String::isNotBlank).orEmpty()
+        if (tool == "send_whatsapp" && query.equals("Meta AI", true)) return null
+        val matches = localContactCandidates(context, query)
+        val match = matches.singleOrNull()
+        if (match == null) {
+            val options = matches.take(5).joinToString(", ") { "${it.displayName} (…${it.number.takeLast(4)})" }
+            return JsonObject().apply {
+                addProperty("status", "needs_clarification")
+                addProperty("message", if (options.isBlank()) "Kiska number use karun? Poora naam ya number batao."
+                    else "Kaunsa contact? $options. Poora naam ya number batao.")
             }
-
-            // Pass B: Token containment (e.g. query "kartik" in "kartik saini personal", or query "prashant dad" matching "prashant dad")
-            for ((dispName, phone) in allContacts) {
-                val normDisp = normalizeContactSearchText(dispName)
-                val dispTokens = normDisp.split(" ").filter { it.length >= 2 }
-
-                if (dispTokens.contains(normalizedQuery)) {
-                    return ContactMatch(phone, dispName)
-                }
-
-                if (queryTokens.isNotEmpty() && queryTokens.all { qTok -> dispTokens.any { dTok -> dTok == qTok || dTok.contains(qTok) || qTok.contains(dTok) } }) {
-                    return ContactMatch(phone, dispName)
-                }
-            }
-
-            // Pass B.2: Primary first name match (e.g. query "ansh kesharwani" matching contact "ansh ghar")
-            val firstQueryToken = queryTokens.firstOrNull() ?: ""
-            if (firstQueryToken.length >= 3) {
-                for ((dispName, phone) in allContacts) {
-                    val normDisp = normalizeContactSearchText(dispName)
-                    val dispTokens = normDisp.split(" ").filter { it.length >= 2 }
-                    val firstDispToken = dispTokens.firstOrNull() ?: ""
-                    if (firstDispToken == firstQueryToken) {
-                        return ContactMatch(phone, dispName)
-                    }
-                }
-            }
-
-            // Pass C: Substring match on normalized string
-            for ((dispName, phone) in allContacts) {
-                val normDisp = normalizeContactSearchText(dispName)
-                if (normDisp.contains(normalizedQuery) || normalizedQuery.contains(normDisp)) {
-                    return ContactMatch(phone, dispName)
-                }
-            }
-
-            // Pass D: Common Hindi nickname / familial mappings
-            val aliasMap = mapOf(
-                "mummy" to listOf("mom", "mother", "maa", "मम्मी", "माँ", "माताजी"),
-                "mom" to listOf("mummy", "maa", "mother", "मम्मी", "माँ"),
-                "मम्मी" to listOf("mummy", "mom", "mother", "maa", "माँ"),
-                "माँ" to listOf("mummy", "mom", "mother", "maa", "मम्मी"),
-                "papa" to listOf("dad", "father", "pitaji", "पापा", "पिताजी"),
-                "dad" to listOf("papa", "father", "pitaji", "पापा", "पिताजी"),
-                "पापा" to listOf("papa", "dad", "father", "pitaji", "पिताजी"),
-                "bhai" to listOf("brother", "bro", "भाई"),
-                "भाई" to listOf("bhai", "brother", "bro")
-            )
-            val aliases = aliasMap[normalizedQuery] ?: emptyList()
-            if (aliases.isNotEmpty()) {
-                for ((dispName, phone) in allContacts) {
-                    val normDisp = normalizeContactSearchText(dispName)
-                    for (alias in aliases) {
-                        if (normDisp.contains(alias) || normDisp == alias) {
-                            return ContactMatch(phone, dispName)
-                        }
-                    }
-                }
-            }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to resolve contact: $query", e)
+        }
+        args.addProperty("phone_number", match.number)
+        args.addProperty("recipient_label", match.displayName)
+        args.remove("name")
+        args.remove("contact_name")
+        args.remove("contact")
+        if (tool.startsWith("send_whatsapp")) {
+            args.addProperty("contact_name", match.number)
+            args.addProperty("contact", match.number)
         }
         return null
     }
-
     private fun resolveContactNumber(context: Context, query: String): String? {
         return resolveContactDetails(context, query)?.number
     }
@@ -6376,7 +6055,7 @@ object IshaToolRegistry {
                 }
                 if (mediaUri == null) {
                     a11y?.performGlobalActionByKey("screenshot")
-                    try { Thread.sleep(1200) } catch (_: Exception) {}
+                    delay(1200L)
                     mediaUri = getLatestScreenshotOrImageUri(context)
                 }
             } else {
@@ -6487,7 +6166,7 @@ object IshaToolRegistry {
             } else {
                 val sysOk = a11y.takeSystemScreenshot()
                 if (sysOk) {
-                    try { Thread.sleep(800) } catch (_: Exception) {}
+                    delay(800L)
                     val latest = getLatestScreenshotOrImageUri(context)
                     if (latest != null) {
                         lastCapturedScreenshotUri = latest
@@ -6797,43 +6476,8 @@ object IshaToolRegistry {
         }
     }
 
-    fun wakeAndUnlockIfNeeded(context: Context) {
-        try {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-            val isScreenOn = pm?.isInteractive ?: true
-            val isLocked = km?.isKeyguardLocked ?: false
-
-            if (!isScreenOn || isLocked) {
-                val wl = pm?.newWakeLock(
-                    android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
-                    android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                    android.os.PowerManager.ON_AFTER_RELEASE,
-                    "isha:auto_wake_unlock"
-                )
-                try {
-                    wl?.acquire(10000L)
-                } catch (_: Exception) {}
-
-                if (isLocked) {
-                    val a11y = IshaAccessibilityService.instance
-                    a11y?.performUnlockSwipe()
-                    try {
-                        Thread.sleep(400L)
-                    } catch (_: Exception) {}
-
-                    val pin = IshaMemoryManager.getDevicePin("local", context)
-                    val pattern = IshaMemoryManager.getDevicePattern("local", context)
-                    if (!pin.isNullOrBlank()) {
-                        a11y?.enterPin(pin)
-                    } else if (!pattern.isNullOrBlank()) {
-                        a11y?.unlockWithPattern(pattern)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "wakeAndUnlockIfNeeded error: ${e.message}")
-        }
+    suspend fun wakeAndUnlockIfNeeded(context: Context) {
+        IshaDeviceAutomationHelper.wakeAndUnlockIfNeeded(context)
     }
 
     /**
@@ -6910,18 +6554,32 @@ object IshaToolRegistry {
                 setPackage(packageName)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }
-            if (mediaIntent.resolveActivity(context.packageManager) != null) {
+            val dispatched = if (mediaIntent.resolveActivity(context.packageManager) != null) {
                 context.startActivity(mediaIntent)
                 IshaAccessibilityService.instance?.armAutoSearchAndPlayInApp(targetApp, trimmedQuery)
-                return true
+                true
+            } else {
+                val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+                if (launchIntent != null) {
+                    launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    context.startActivity(launchIntent)
+                    IshaAccessibilityService.instance?.armAutoSearchAndPlayInApp(targetApp, trimmedQuery)
+                    true
+                } else {
+                    false
+                }
             }
 
-            // Fallback: Launch target app and use accessibility search
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-            if (launchIntent != null) {
-                launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                context.startActivity(launchIntent)
-                IshaAccessibilityService.instance?.armAutoSearchAndPlayInApp(targetApp, trimmedQuery)
+            if (dispatched) {
+                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val startTime = System.currentTimeMillis()
+                while (System.currentTimeMillis() - startTime < 2200L) {
+                    if (audioManager?.isMusicActive == true) {
+                        Log.i(TAG, "playMediaInApp: Verified audio playback active for $targetApp")
+                        break
+                    }
+                    delay(250L)
+                }
                 return true
             }
         } catch (e: Exception) {
@@ -7735,89 +7393,14 @@ object IshaToolRegistry {
      * 3. Uses GLOBAL_ACTION_BACK to instantly dismiss Chrome and bring AURA's MainActivity back to front.
      * Returns the extracted screen text (trimmed to ~600 chars so it fits in a message).
      */
-    private fun readBrowserScreenAndReturn(context: android.content.Context, delayMs: Long = 3000L): String {
-        return try {
-            val a11y = IshaAccessibilityService.instance
-            var meaningful = ""
-            val startTime = System.currentTimeMillis()
+    private suspend fun readBrowserScreenAndReturn(context: android.content.Context, delayMs: Long = 3000L): String =
+        IshaDeviceAutomationHelper.readBrowserScreenAndReturn(context, delayMs)
 
-            while (System.currentTimeMillis() - startTime < delayMs) {
-                Thread.sleep(700L)
-                val rawScreen = a11y?.getScreenTextHierarchy() ?: ""
-                val lines = rawScreen
-                    .lines()
-                    .map { it.replace(Regex("^[🔘📄]\\s*"), "").trim() }
-                    .filter { line ->
-                        line.length > 15 &&
-                        !line.contains("DuckDuckGo", ignoreCase = true) &&
-                        !line.equals("Search or type URL", ignoreCase = true) &&
-                        !line.equals("Search or type web address", ignoreCase = true) &&
-                        !line.contains("Tab switcher", ignoreCase = true) &&
-                        !line.contains("New tab", ignoreCase = true) &&
-                        !line.contains("More options", ignoreCase = true) &&
-                        !line.contains("Screen is empty", ignoreCase = true)
-                    }
-                if (lines.isNotEmpty()) {
-                    meaningful = lines.take(8).joinToString(" | ").take(650).trim()
-                    break
-                }
-            }
+    private fun returnToIshaForeground(context: android.content.Context) =
+        IshaDeviceAutomationHelper.returnToIshaForeground(context)
 
-            returnToIshaForeground(context)
-            meaningful
-        } catch (e: Exception) {
-            Log.w(TAG, "readBrowserScreenAndReturn error: ${e.message}")
-            ""
-        }
-    }
-
-    private fun returnToIshaForeground(context: android.content.Context) {
-        try {
-            val act = com.aura.assistant.MainActivity.instance
-            val targetCtx = act ?: context
-            val returnIntent = targetCtx.packageManager
-                .getLaunchIntentForPackage(targetCtx.packageName)
-                ?.apply {
-                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                            android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-            if (returnIntent != null) {
-                targetCtx.startActivity(returnIntent)
-                Log.i(TAG, "returnToIshaForeground: brought MainActivity to front via launchIntent")
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "returnToIshaForeground error: ${e.message}")
-        }
-    }
-
-    private fun readWhatsappMetaAiAndReturn(context: android.content.Context, query: String): String? {
-        return try {
-            val a11y = IshaAccessibilityService.instance ?: return null
-            var reply: String? = null
-            val startTime = System.currentTimeMillis()
-
-            // Initial wait for WhatsApp input typing and send click
-            try { Thread.sleep(1500L) } catch (_: Exception) {}
-
-            // Poll for Meta AI's reply up to 6.0s
-            while (System.currentTimeMillis() - startTime < 6000L) {
-                try { Thread.sleep(600L) } catch (_: Exception) {}
-                val candidate = a11y.extractLatestWhatsappIncomingMessage(query)
-                if (!candidate.isNullOrBlank()) {
-                    reply = candidate
-                    break
-                }
-            }
-
-            returnToIshaForeground(context)
-            reply
-        } catch (e: Exception) {
-            Log.w(TAG, "readWhatsappMetaAiAndReturn error: ${e.message}")
-            returnToIshaForeground(context)
-            null
-        }
-    }
+    private suspend fun readWhatsappMetaAiAndReturn(context: android.content.Context, query: String): String? =
+        IshaDeviceAutomationHelper.readWhatsappMetaAiAndReturn(context, query)
 
     private suspend fun executeOrganizeGalleryTool(context: Context, args: JsonObject, result: JsonObject) {
         val action = args.get("action")?.asString?.lowercase() ?: "copy_yesterday"
@@ -8561,7 +8144,7 @@ object IshaToolRegistry {
 
             if (isReadIntent) {
                 a11y?.armWhatsappAskMetaAi("") // Open Meta AI chat without asking new question
-                try { Thread.sleep(1200L) } catch (_: Exception) {}
+                delay(1200L)
                 val visibleMsgs = a11y?.getWhatsappVisibleMessages() ?: emptyList()
                 val recentText = if (visibleMsgs.isNotEmpty()) {
                     visibleMsgs.takeLast(5).joinToString("\n• ")
@@ -8638,7 +8221,7 @@ object IshaToolRegistry {
         }
     }
 
-    private fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {
+    private suspend fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {
         wakeAndUnlockIfNeeded(context)
         val text = args.get("text")?.asString
             ?: args.get("message")?.asString
@@ -8716,7 +8299,7 @@ object IshaToolRegistry {
         }
     }
 
-    private fun executeChatOnWhatsappTool(context: Context, args: JsonObject, result: JsonObject) {
+    private suspend fun executeChatOnWhatsappTool(context: Context, args: JsonObject, result: JsonObject) {
         wakeAndUnlockIfNeeded(context)
         val contact = args.get("contact_name")?.asString
             ?: args.get("contact")?.asString
@@ -8774,10 +8357,8 @@ object IshaToolRegistry {
                 }
             }
 
-            // Wait 1200ms for chat screen to render
-            try {
-                Thread.sleep(1200L)
-            } catch (_: Exception) {}
+            // Non-blocking suspend wait for chat screen to render
+            delay(1200L)
         }
 
         val screenHierarchy = a11y?.getScreenTextHierarchy() ?: ""
@@ -8790,11 +8371,11 @@ object IshaToolRegistry {
                 prompt.contains("batao kya")
 
         if (isReadIntent) {
-            // Poll up to 2.5s for WhatsApp chat messages to render
+            // Non-blocking suspend poll up to 2.5s for WhatsApp chat messages to render
             var visibleMsgs = a11y?.getWhatsappVisibleMessages() ?: emptyList()
             val startPoll = System.currentTimeMillis()
             while (visibleMsgs.isEmpty() && System.currentTimeMillis() - startPoll < 2500L) {
-                try { Thread.sleep(300L) } catch (_: Exception) {}
+                delay(300L)
                 visibleMsgs = a11y?.getWhatsappVisibleMessages() ?: emptyList()
             }
 

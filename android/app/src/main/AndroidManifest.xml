@@ -166,6 +166,11 @@
 
         <!-- ── Main Activity ─────────────────────────────────────────────── -->
         <activity
+            android:name=".sync.IshaPairedUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true" />
+
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"

@@ -1,5 +1,6 @@
 package com.aura.assistant.execution
 
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import android.util.Log
 import com.aura.assistant.memory.AuraExperienceDatabase
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * DISCOVER → VALIDATE → AUTHORIZE → PREPARE → EXECUTE → OBSERVE → VERIFY → RECOVER → COMMIT → LEARN
  */
 object ExecutionEngine {
+    private val confirmationLock = kotlinx.coroutines.sync.Mutex()
     private const val TAG = "ExecutionEngine"
 
     private val TRANSIENT_SETTLE_METHODS = setOf(
@@ -33,7 +35,9 @@ object ExecutionEngine {
         "keyguard_still_locked",
         "youtube_autoplay_pending",
         "youtube_fg_loading",
-        "media_playback_pending"
+        "media_playback_pending",
+        "torch_state_pending",
+        "next_alarm_clock"
     )
 
     private val ASYNC_IN_PROGRESS_METHODS = setOf(
@@ -49,6 +53,7 @@ object ExecutionEngine {
         "NotificationManager.currentInterruptionFilter",
         "BluetoothManager.adapter.isEnabled",
         "WifiManager.isWifiEnabled",
+        "torch_state_pending",
         "keyguard_still_locked",
         "foreground_transition_pending",
         "siren_state_check",
@@ -92,70 +97,35 @@ object ExecutionEngine {
         }
 
         val auth = tool.authorize(toolContext)
-        val needsConfirmation = policyDecision == com.aura.assistant.security.PolicyDecision.REQUIRE_CONFIRMATION ||
-                                auth == AuthorizationResult.NEEDS_CONFIRMATION
-
-        if (needsConfirmation) {
-            val confirmed = arguments.has("confirmed") && arguments.get("confirmed").asBoolean
-            if (!confirmed) {
-                Log.w(TAG, "Tool '${tool.name}' requires explicit confirmation.")
-                val isAppForeground = try {
-                    com.aura.assistant.IshaDynamicIsland.isAppInForeground
-                } catch (_: Exception) {
-                    false
-                }
-                if (isAppForeground) {
-                    val decision = CompletableDeferred<Boolean>()
-                    com.aura.assistant.security.ConfirmationEngine.request(
-                        toolName = tool.name,
-                        promptText = "AURA Security Governance: Kya aap '${tool.name}' ko run karna chahte hain?",
-                        onConfirm = {
-                            Log.i(TAG, "User confirmed action: ${tool.name}")
-                            decision.complete(true)
-                        },
-                        onCancel = {
-                            Log.i(TAG, "User cancelled action: ${tool.name}")
-                            decision.complete(false)
-                        }
-                    )
-                    val approved = withTimeoutOrNull(25_000L) { decision.await() }
-                    if (approved == false) {
-                        return ToolResult(
-                            toolId = tool.id,
-                            callId = callId,
-                            status = ToolStatus.CANCELLED,
-                            message = "Boss ne '${tool.name}' action cancel kar diya.",
-                            retryable = false
-                        )
-                    } else if (approved == null) {
-                        com.aura.assistant.security.ConfirmationEngine.cancel()
-                        return ToolResult(
-                            toolId = tool.id,
-                            callId = callId,
-                            status = ToolStatus.NEEDS_CONFIRMATION,
-                            message = "Confirmation timed out for high-risk action: ${tool.name}",
-                            retryable = false
-                        )
-                    }
-                    // Approved == true: continue straight into Stage 4 -> Stage 10!
-                } else {
-                    com.aura.assistant.security.ConfirmationEngine.request(
-                        toolName = tool.name,
-                        promptText = "AURA Security Governance: Kya aap '${tool.name}' ko run karna chahte hain?",
-                        onConfirm = { Log.i(TAG, "User confirmed action: ${tool.name}") }
-                    )
-                    return ToolResult(
-                        toolId = tool.id,
-                        callId = callId,
-                        status = ToolStatus.NEEDS_CONFIRMATION,
-                        message = "High risk action requires confirmation: ${tool.name}",
-                        retryable = false
-                    )
+        if (auth == AuthorizationResult.DENIED) {
+            return ToolResult.denied(tool.id, "Android ya app settings ne action block kiya.")
+        }
+        if (policyDecision == com.aura.assistant.security.PolicyDecision.REQUIRE_CONFIRMATION ||
+            auth == AuthorizationResult.NEEDS_CONFIRMATION) {
+            val prompt = buildString {
+                append(tool.name.replace('_', ' '))
+                arguments.entrySet().filter { it.key != "confirmed" && !it.value.isJsonNull }.forEach { (key, value) ->
+                    append("\n${key.replace('_', ' ')}: ")
+                    append(if (value.isJsonPrimitive) value.asString else value.toString())
                 }
             }
-        } else if (auth == AuthorizationResult.DENIED) {
-            Log.e(TAG, "Authorization denied for tool '${tool.name}'")
-            return ToolResult.denied(tool.id, "Security policy or user settings denied this action.")
+            val approved = confirmationLock.withLock {
+                val decision = CompletableDeferred<Boolean>()
+                com.aura.assistant.security.ConfirmationEngine.request(
+                    toolName = tool.name, promptText = prompt,
+                    onConfirm = { decision.complete(true) }, onCancel = { decision.complete(false) }
+                )
+                try {
+                    withTimeoutOrNull(25_000L) { decision.await() }
+                } finally {
+                    if (!decision.isCompleted) com.aura.assistant.security.ConfirmationEngine.cancel()
+                }
+            }
+            if (approved != true) {
+                return ToolResult(toolId = tool.id, callId = callId,
+                    status = if (approved == false) ToolStatus.CANCELLED else ToolStatus.NEEDS_CONFIRMATION,
+                    message = if (approved == false) "Action cancelled." else "Open ISHA to confirm the requested action.")
+            }
         }
 
         // ── Stage 4: PREPARE ────────────────────────────────────────────
@@ -163,7 +133,8 @@ object ExecutionEngine {
         var currentBackoff = retryPolicy.initialBackoffMs
         var lastResult: ToolResult? = null
 
-        while (attempts <= retryPolicy.maxRetries) {
+        val allowedRetries = minOf(retryPolicy.maxRetries, RetryPolicy.getPolicyForTool(tool.name).maxRetries)
+        while (attempts <= allowedRetries) {
             attempts++
             Log.i(TAG, "Executing tool '${tool.name}' (attempt $attempts/${retryPolicy.maxRetries + 1})")
 
@@ -171,6 +142,8 @@ object ExecutionEngine {
             val executionResult = withTimeoutOrNull(toolContext.timeoutMs) {
                 try {
                     tool.execute(arguments, toolContext)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Exception during '${tool.name}' execution: ${e.message}", e)
                     ToolResult.failure(
@@ -223,7 +196,7 @@ object ExecutionEngine {
                 val shouldRetryUnverified = !evidence.verified &&
                     evidence.method !in ASYNC_IN_PROGRESS_METHODS &&
                     evidence.method in RETRYABLE_STATE_MISMATCH_METHODS &&
-                    attempts <= retryPolicy.maxRetries
+                    attempts <= allowedRetries
 
                 if (!shouldRetryUnverified) {
                     if (!evidence.verified) {
@@ -239,7 +212,7 @@ object ExecutionEngine {
                 lastResult = verifiedResult.copy(retryable = true)
             } else {
                 lastResult = verifiedResult
-                if (!verifiedResult.retryable || attempts > retryPolicy.maxRetries) {
+                if (!verifiedResult.retryable || attempts > allowedRetries) {
                     break
                 }
             }
@@ -248,24 +221,6 @@ object ExecutionEngine {
             Log.w(TAG, "Retrying '${tool.name}' in ${currentBackoff}ms...")
             delay(currentBackoff)
             currentBackoff = (currentBackoff * retryPolicy.backoffMultiplier).toLong()
-        }
-
-        // Check for autonomous fallback if all attempts failed
-        val fallbackToolName = RetryPolicy.getFallback(tool.name)
-        if (fallbackToolName != null && fallbackToolName != tool.name) {
-            Log.i(TAG, "Tool '${tool.name}' failed after $attempts attempts. Fallback tool available: '$fallbackToolName'")
-            val fallbackTool = ToolRegistry.getTool(fallbackToolName)
-            if (fallbackTool != null) {
-                Log.i(TAG, "Executing fallback tool '$fallbackToolName' for failed '${tool.name}'")
-                return execute(
-                    tool = fallbackTool,
-                    arguments = arguments,
-                    context = context,
-                    scope = scope,
-                    callId = callId,
-                    retryPolicy = RetryPolicy.NO_RETRY
-                )
-            }
         }
 
         val finalResult = lastResult ?: ToolResult.failure(
@@ -317,11 +272,26 @@ object ExecutionEngine {
         scope: CoroutineScope = CoroutineScope(kotlinx.coroutines.Dispatchers.IO),
         callId: String = ""
     ): JsonObject {
-        val tool = ToolRegistry.getTool(toolName) ?: ToolRegistry.createDynamicTool(toolName)
-        val policy = RetryPolicy.getPolicyForTool(toolName)
+        val (normalizedName, normalizedArgs) = com.aura.assistant.ai.IshaToolRegistry.normalizeToolCall(toolName, arguments.deepCopy())
+        if (normalizedName == "set_volume" && normalizedArgs.has("relative_direction")) {
+            val audio = context.getSystemService(android.media.AudioManager::class.java)
+            val stream = android.media.AudioManager.STREAM_MUSIC
+            val max = audio.getStreamMaxVolume(stream)
+            if (max <= 0 || audio.isVolumeFixed) return JsonObject().apply {
+                addProperty("status", "error")
+                addProperty("message", "Is device par media volume adjust nahi ho sakta.")
+            }
+            val change = normalizedArgs.remove("relative_direction").asInt.coerceIn(-1, 1)
+            val target = (audio.getStreamVolume(stream) + change).coerceIn(0, max)
+            normalizedArgs.addProperty("level_percent", (target * 100 + max - 1) / max)
+        }
+        normalizedArgs.remove("confirmed")
+        com.aura.assistant.ai.IshaToolRegistry.bindLocalRecipient(context, normalizedName, normalizedArgs)?.let { return it }
+        val tool = ToolRegistry.getTool(normalizedName) ?: ToolRegistry.createDynamicTool(normalizedName)
+        val policy = RetryPolicy.getPolicyForTool(normalizedName)
         val toolResult = execute(
             tool = tool,
-            arguments = arguments,
+            arguments = normalizedArgs,
             context = context,
             scope = scope,
             callId = callId,
@@ -349,8 +319,8 @@ object ExecutionEngine {
                     }
                 } else {
                     // Action dispatched or in-progress, but physical evidence is NOT yet verified
-                    output.addProperty("status", "in_progress")
-                    output.addProperty("message", toolResult.message)
+                    output.addProperty("status", "unverified")
+                    output.addProperty("message", "Request bheji. Result confirm nahi hua." + observedState?.let { " $it" }.orEmpty())
                     toolResult.data?.entrySet()?.forEach { (k, v) ->
                         if (!output.has(k)) output.add(k, v)
                     }

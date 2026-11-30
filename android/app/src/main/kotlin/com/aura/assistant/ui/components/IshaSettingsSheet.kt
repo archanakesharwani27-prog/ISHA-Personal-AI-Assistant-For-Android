@@ -49,7 +49,7 @@ enum class SettingsPage(val title: String, val subtitle: String) {
     THEME_APPEARANCE("Theme & Glow Studio", "Personalize accent colors"),
     VOICE_ACTIVATION("Voice & Activation", "Persona voice & waking triggers"),
     LANGUAGE_DISPLAY("Language & Display", "Recognition language & text size"),
-    CONNECTED_DEVICES("Connected Devices", "Cross-device pairing & remote control"),
+    CONNECTED_DEVICES("Paired Devices", "Cross-device pairing & remote control"),
     PERMISSIONS_PAGE("Permissions & Status", "Live Android permission status"),
     ABOUT_PAGE("About ISHA", "Architecture & pipeline specs")
 }
@@ -600,7 +600,7 @@ private fun MainSettingsView(
         SettingsNavigationRow(
             icon = Icons.Default.Devices,
             iconTint = ChatGptAccentGreen,
-            title = "Connected Devices & Cross-Control",
+            title = "Paired Devices",
             subtitle = "Pair & command remote phones with ISHA",
             onClick = { onNavigate(SettingsPage.CONNECTED_DEVICES) }
         )
@@ -1441,6 +1441,8 @@ private fun ConnectedDevicesSubPage(
             .padding(horizontal = 18.dp)
             .padding(bottom = 36.dp)
     ) {
+        PairedDeviceControls()
+        Spacer(Modifier.height(18.dp))
         Surface(
             color = ChatGptCard,
             shape = RoundedCornerShape(14.dp),
@@ -1449,7 +1451,7 @@ private fun ConnectedDevicesSubPage(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Devices linked to this account can be commanded remotely by ISHA (e.g. \"Phone A par torch on karo\"). Tap ✏️ to rename.",
+                    text = "Tap the edit button to rename a device.",
                     style = AuraTypography.bodySmall.copy(color = ChatGptTextMuted, fontSize = 11.sp)
                 )
 

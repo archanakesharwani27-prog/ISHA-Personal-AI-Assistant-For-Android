@@ -190,7 +190,11 @@ data class IshaPersonaConfig(
      * Resolves the human-readable salutation/addressing label.
      */
     fun resolveSalutation(userName: String = "Ansh"): String {
-        return "Boss"
+        return when (salutationTitle) {
+            SalutationTitle.NAME_ONLY -> userName
+            SalutationTitle.CUSTOM -> customTitle.trim().ifBlank { userName }
+            else -> salutationTitle.defaultDisplay
+        }
     }
 
     /**
@@ -198,6 +202,7 @@ data class IshaPersonaConfig(
      */
     fun getPreviewGreeting(userName: String = "Ansh"): String {
         val salutation = resolveSalutation(userName)
+        if (ageGroup == UserAgeGroup.KIDS && archetype == PersonaArchetype.BEST_FRIEND) return "Hi $salutation! Aaj ek kahani sunein ya game khelein?"
         return when (archetype) {
             PersonaArchetype.BEST_FRIEND -> "Yo $salutation! Kaisi chal rahi hai life aur projects? Batao aaj kis cheez ko rock karna hai! 💡"
             PersonaArchetype.STUDY_BUDDY -> "Chalo $salutation, concept review karte hain. Doubt clear karo aur code run karte hain bina kisi tension ke! 💻"

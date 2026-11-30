@@ -1,0 +1,7 @@
+# Local command benchmark, v1
+
+Each row defines two independent trials on each supported device: enter the prompt in a fresh ISHA chat, then repeat it with live voice after restoring the starting state. Record Android and third-party app versions, network state, app build, language and observations. For noisy voice, replay the same recorded prompt and background audio at fixed levels before and after the change. Use disposable contacts, accounts, files and messages for write scenarios. Cancel at confirmation when the row requires cancellation.
+
+Use `python score.py observations.jsonl` for the text/voice and category report. A JSON line identifies one trial with `case`, `mode` (text or voice), `result` (pass or fail), and `evidence` (independent device observation). Keep one observations file per device/build/run. A dispatched intent or spoken success alone cannot pass. Measure voice from original audio through Android state including wake when the trial starts with the wake phrase. Report missing observations, blocked cases and clarification separately. The included cases are a fixed regression sample. A 99% release claim also requires enough independent trials across commands, speakers, devices and app versions.
+
+`device_battery.py --adb PATH --serial DEVICE --label BUILD` runs the battery row through the normal text UI, then compares the response with Android's battery service. It needs ISHA foregrounded and a blank composer.

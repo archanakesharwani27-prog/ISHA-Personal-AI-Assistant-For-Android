@@ -1,6 +1,8 @@
 package com.aura.assistant.ai
 
 import android.util.Log
+import com.aura.assistant.data.ChatMessage
+import com.aura.assistant.data.MessageRole
 
 /**
  * 🔗 IshaVoiceContextBridge: Universal Cross-Modal Memory Bridge.
@@ -43,7 +45,7 @@ object IshaVoiceContextBridge {
                 )
             )
         }
-        Log.d(TAG, "Recorded $source turn: user='${cleanUser.take(40)}', asst='${cleanAsst.take(40)}'. Total in bridge=${getTurnCount()}")
+        Log.d(TAG, "Recorded $source turn")
     }
 
     /**
@@ -63,6 +65,28 @@ object IshaVoiceContextBridge {
     /**
      * Returns the total number of turns currently retained in the bridge buffer.
      */
+    internal fun restoreEarlier(messages: List<ChatMessage>) = synchronized(lock) {
+        val existing = turnBuffer.recentTurns()
+        val restored = mutableListOf<LiveVoiceTurn>()
+        var lastUser: ChatMessage? = null
+        for (message in messages) {
+            if (message.isStreaming || message.text.isBlank()) continue
+            when (message.role) {
+                MessageRole.USER -> lastUser = message
+                MessageRole.ASSISTANT -> {
+                    val user = lastUser
+                    if (user != null && user.sessionId == message.sessionId) {
+                        restored += LiveVoiceTurn(user.text.take(1000), message.text.take(1000), user.timestamp)
+                    }
+                    lastUser = null
+                }
+                MessageRole.TOOL -> Unit
+            }
+        }
+        turnBuffer.clear()
+        (restored + existing).takeLast(MAX_TURNS).forEach(turnBuffer::add)
+    }
+
     fun getTurnCount(): Int = synchronized(lock) { turnBuffer.recentTurns().size }
 
     /**
@@ -99,6 +123,8 @@ object IshaVoiceContextBridge {
     fun clear() {
         synchronized(lock) {
             turnBuffer.clear()
+            lastTargetContact = null
+            lastUserPrompt = null
         }
         Log.d(TAG, "Cross-modal context bridge cleared.")
     }

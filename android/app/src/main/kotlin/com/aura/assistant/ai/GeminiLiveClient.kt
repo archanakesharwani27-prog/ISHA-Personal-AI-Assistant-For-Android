@@ -1,5 +1,8 @@
 package com.aura.assistant.ai
 
+import com.aura.assistant.execution.LocalCommandPlan
+import com.aura.assistant.execution.LocalStep
+
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -1390,26 +1393,24 @@ class GeminiLiveClient(private val context: Context) {
                         val name = call.get("name").asString
                         val id = call.get("id").asString
                         val args = call.getAsJsonObject("args") ?: JsonObject()
-                        Triple(id, name, args)
+                        LocalStep(name, args, id)
                     }
-
-                    val deferredList = calls.map { (id, name, args) ->
-                        async(Dispatchers.IO) {
-                            val result = com.aura.assistant.execution.ExecutionEngine.executeTool(context, name, args, scope)
-                            JsonObject().apply {
-                                addProperty("id", id)
-                                addProperty("name", name)
-                                val resp = JsonObject().apply {
-                                    add("output", result)
-                                }
-                                add("response", resp)
-                            }
+                    val results = LocalCommandPlan.run(calls) { step ->
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            com.aura.assistant.execution.ExecutionEngine.executeTool(context, step.name, step.arguments, scope, step.id)
                         }
                     }
-
-                    val responses = deferredList.awaitAll()
                     val responseArray = JsonArray()
-                    responses.forEach { responseArray.add(it) }
+                    results.forEach { (step, result) ->
+                        responseArray.add(JsonObject().apply {
+                            addProperty("id", step.id)
+                            addProperty("name", step.name)
+                            add("response", JsonObject().apply { add("output", result) })
+                        })
+                        if (result.get("status")?.asString == "success") {
+                            recordVoiceToolAction(step.name, step.arguments.toString().take(60))
+                        }
+                    }
 
                     val toolResponseObj = JsonObject().apply {
                         val toolResponse = JsonObject().apply {
@@ -1417,11 +1418,8 @@ class GeminiLiveClient(private val context: Context) {
                         }
                         add("toolResponse", toolResponse)
                     }
-                    for ((id, name, args) in calls) {
-                        recordVoiceToolAction(name, args.toString().take(60))
-                    }
                     webSocket?.send(toolResponseObj.toString())
-                    Log.i(TAG, "Sent toolResponse to Gemini Live (${responses.size} tools executed in parallel)")
+                    Log.i(TAG, "Sent toolResponse to Gemini Live (${results.size} step results)")
                 }
             }
         } catch (e: Exception) {

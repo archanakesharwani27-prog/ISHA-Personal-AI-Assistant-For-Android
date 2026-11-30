@@ -1,5 +1,6 @@
 package com.aura.assistant.ai
 
+import com.aura.assistant.brain.IntentRouter
 import com.google.gson.JsonArray
 import java.util.regex.Pattern
 
@@ -8,9 +9,10 @@ import java.util.regex.Pattern
  *
  * Drastically cuts TTFT (Time-to-First-Token) and payload size:
  * - Pure conversation ("Hello", "Kaise ho", "Explain X", jokes, poetry) ➔ Returns NULL (0 Tools, <1KB payload).
- * - Direct Screen Perception (when image or screen text is attached) ➔ Returns NULL (0 Tools, 0.5s native Gemini vision).
- * - Specific Action Intents (Media, Hardware, Social, Calls) ➔ Returns ONLY that domain's 2-5 tools.
- * - Multi-Step Chained Intents ("aur", "phir", "then", "uske baad") ➔ Returns full fallback tools.
+ * - Complaints ("torch kharab hai", "awaz nahi aa rahi") ➔ Suppresses toggle tools via IntentRouter guard.
+ * - Direct Screen Perception (when image is attached without interactive UI command) ➔ Returns NULL (0 Tools).
+ * - Specific Action Intents ➔ Returns ONLY matched domain tools (~4-15 tools).
+ * - Multi-Step Chained Intents ("aur", "phir", "then") ➔ Returns union of matched domain tools (~8-28 tools) instead of dumping all 112 tools.
  */
 object IshaToolRouter {
 
@@ -55,11 +57,18 @@ object IshaToolRouter {
         "chat_on_whatsapp",
         "start_continuous_chat",
         "stop_continuous_chat",
+        "whatsapp_post_status",
+        "whatsapp_trigger_backup",
+        "whatsapp_open_settings",
         "share_media",
         "query_contact",
+        "manage_contacts",
         "get_contacts_list",
         "remember_contact",
-        "read_screen_text"
+        "get_recent_calls",
+        "read_screen_text",
+        "send_email",
+        "toggle_message_announcements"
     )
 
     val SCREEN_INTERACTIVE_TOOLS = setOf(
@@ -69,9 +78,15 @@ object IshaToolRouter {
         "find_and_tap",
         "screen_scroll",
         "take_screenshot",
+        "dismiss_screen_popups",
+        "show_recent_media",
         "share_media",
+        "get_clipboard_text",
+        "set_clipboard",
         "unlock_device",
-        "press_system_key"
+        "press_system_key",
+        "autonomous_ui_action",
+        "cross_app_workflow"
     )
 
     val TIME_PRODUCTIVITY_TOOLS = setOf(
@@ -80,35 +95,64 @@ object IshaToolRouter {
         "get_current_time",
         "add_calendar_event",
         "create_quick_note",
-        "calculate"
+        "calculate",
+        "remember_fact",
+        "recall_memory",
+        "teach_command_rule"
     )
 
     val SYSTEM_DIAGNOSTICS_TOOLS = setOf(
         "jarvis_status_briefing",
+        "get_daily_briefing",
         "get_battery_status",
         "get_storage_space",
+        "get_media_storage_stats",
         "check_device_health",
         "check_internet_speed",
+        "get_wifi_networks",
+        "get_device_connectivity_and_usage",
         "read_notifications",
         "clear_notifications",
         "search_files",
         "delete_file",
         "empty_recycle_bin",
-        "check_app_update"
+        "check_app_update",
+        "set_navigation_mode",
+        "manage_app_storage"
     )
 
     val APPS_NAV_TOOLS = setOf(
         "open_app",
+        "perform_app_action",
+        "install_store_app",
         "open_camera",
         "navigate_maps",
         "google_maps",
-        "get_location"
+        "get_location",
+        "emergency_sos"
     )
 
     val WEB_TOOLS = setOf(
         "search_internet",
+        "web_search",
         "get_latest_news",
         "browser_control"
+    )
+
+    val EVERYDAY_COMMERCE_SOCIAL_TOOLS = setOf(
+        "instagram_like_post",
+        "instagram_comment_post",
+        "instagram_send_dm",
+        "instagram_post_story",
+        "instagram_navigate",
+        "telegram_action",
+        "twitter_control",
+        "snapchat_control",
+        "food_delivery_control",
+        "ride_booking_control",
+        "shopping_control",
+        "upi_payment_control",
+        "cross_app_workflow"
     )
 
     val CODE_AND_FILE_TOOLS = setOf(
@@ -120,6 +164,9 @@ object IshaToolRouter {
 
     // ── 2. Live Voice Core Tools (Lean Setup for Gemini Live WebSocket) ──────────
     val LIVE_VOICE_CORE_TOOLS = setOf(
+        "remember_fact", "recall_memory",
+        "run_named_routine",
+        "dispatch_remote_command",
         "open_app",
         "make_call",
         "accept_call",
@@ -180,12 +227,12 @@ object IshaToolRouter {
     )
 
     private val MEDIA_PATTERN = Pattern.compile(
-        "\\b(song|gana|gaana|music|geet|play|baja|bajao|chala|chalao|sunao|youtube|spotify|video|volume badhao|volume kam|pause|resume|next song)\\b",
+        "\\b(song|gana|gaana|music|geet|play|baja|bajao|chala|chalao|sunao|youtube|spotify|shorts|short|subscribe|like video|skip ad|video|volume badhao|volume kam|pause|resume|next song)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val HARDWARE_PATTERN = Pattern.compile(
-        "\\b(torch|flashlight|wifi|wi-fi|bluetooth|hotspot|dark mode|dnd|silent|vibrate|volume|brightness|lock|unlock|screen on|screen jalao|lock kholo|pin daalo|pin dalo|pattern daalo|pattern dalo|switch on|switch off|chalu|band kar|on kar|off kar)\\b",
+        "\\b(torch|flashlight|wifi|wi-fi|bluetooth|hotspot|dark mode|dnd|silent|vibrate|volume|brightness|lock|unlock|screen on|screen jalao|lock kholo|pin daalo|pin dalo|pattern daalo|pattern dalo|switch on|switch off|chalu|band kar|on kar|off kar|navigation mode|settings)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -195,32 +242,37 @@ object IshaToolRouter {
     )
 
     private val COMMS_PATTERN = Pattern.compile(
-        "\\b(call|dial|phone|whatsapp|whatsap|message|msg|sms|recent sms|bhejo|bhej|send|share|text|chat|kaat do|uthalo|contact|number|kiska|caller|spam|unknown|identify|pehechan|pahchan|reply|jawab|baat|baatein|bolo|likho|kaho|kah do|unhe|usse|continuous|continue|continues|padho|padh|check|dekho|sunao|kya bola|kya likha|kya aaya|kya bheja|pucho|poocho|notification|notifications|clear notification|clear notifications|hata do|saaf kardo)\\b",
+        "\\b(call|dial|phone|whatsapp|whatsap|message|msg|sms|recent sms|email|mail|bhejo|bhej|send|share|text|chat|kaat do|uthalo|contact|number|kiska|caller|spam|unknown|identify|pehechan|pahchan|reply|jawab|baat|baatein|bolo|likho|kaho|kah do|unhe|usse|continuous|continue|continues|padho|padh|check|dekho|sunao|kya bola|kya likha|kya aaya|kya bheja|pucho|poocho|notification|notifications|clear notification|clear notifications|hata do|saaf kardo|status lagao|backup)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val TIME_PATTERN = Pattern.compile(
-        "\\b(alarm|timer|time|samay|kitne baje|remind|reminder|note|calculator|hisaab|calculate)\\b",
+        "\\b(alarm|timer|time|samay|kitne baje|remind|reminder|calendar|meeting|schedule|note|calculator|hisaab|calculate|yaad rakhna|remember|recall|teach|rule)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val DIAGNOSTICS_PATTERN = Pattern.compile(
-        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|recycle|files|internet speed|update|version|naya update|status report|briefing|hud|jarvis|diagnostics|device health|system report|phone status)\\b",
+        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|recycle|files|file|photos count|videos count|internet speed|update|version|naya update|status report|briefing|daily briefing|hud|jarvis|diagnostics|device health|system report|phone status|wifi status|wifi name|wifi ka naam|bluetooth status|data usage|kitna data|hotspot status|connected devices|status batao|manage storage)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val APPS_NAV_PATTERN = Pattern.compile(
-        "\\b(open|kholo|launch|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie)\\b",
+        "\\b(open|kholo|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val WEB_PATTERN = Pattern.compile(
-        "\\b(search|google|dhoondo|pata karo|latest news|khabar|today news|weather|mausam|mosam|forecast|barish|rain|temperature|hawa)\\b",
+        "\\b(search|google|dhoondo|pata karo|latest news|news|khabar|samachar|today news|weather|mausam|mosam|forecast|barish|rain|temperature|hawa|chrome|browser|url|tab|incognito|bookmark|gold|silver|sona|chandi|petrol|diesel|cng|rate|price|bhav|mandi|cost|cricket|score|match|ipl|sensex|nifty|bitcoin|crypto|dollar|rupee|exchange rate|train|flight|pnr|meaning|matlab)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val EVERYDAY_COMMERCE_SOCIAL_PATTERN = Pattern.compile(
+        "\\b(instagram|insta|reel|reels|dm|telegram|twitter|tweet|snapchat|zomato|swiggy|khana|food|order track|uber|ola|rapido|cab|ride|book ride|amazon|flipkart|shopping|product|cart|gpay|phonepe|paytm|upi|qr scan|scan qr|paise bhejo|send money|bank balance|workflow)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val SCREEN_INTERACTIVE_PATTERN = Pattern.compile(
-        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao)\\b",
+        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|popup|ad hatao|skip ad|dismiss|dialog|clipboard|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao|screen dekho|screen par)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -230,49 +282,46 @@ object IshaToolRouter {
     )
 
     private val FOLLOW_UP_PATTERN = Pattern.compile(
-        "\\b(kya kya|kya hai|kya bacha|aur kya|aur batao|aur dikhao|sab dikhao|list dikhao|kitna hai|kitne hai|kaun kaun|kaunsa|kaun sa|isse|isse bhi|isko|unko|inhe|inko|use|ise|iska|uska|unka|unse|wahi|wohi|phir|fir|bhi|delete karo|hatao|band karo|cancel karo|remove karo|clear karo|check karo|dekh kar|padho|batao|konsa|kon sa|kisko|kise)\\b",
+        "\\b(kya kya|kya bacha|aur kya|aur batao|aur dikhao|sab dikhao|list dikhao|kaun kaun|kaunsa|kaun sa|isse|isse bhi|isko|unko|inhe|inko|use|ise|iska|uska|unka|unse|wahi|wohi|phir|fir|delete karo|hatao|band karo|cancel karo|remove karo|clear karo|check karo|dekh kar|konsa|kon sa|kisko|kise)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     /**
-     * Determines the optimal, minimal set of tool declarations for a given prompt.
-     *
-     * @param prompt User prompt text.
-     * @param hasImage Whether an image or screen capture is directly attached.
-     * @param hasPendingToolTurn Whether the previous conversation turn was a tool execution.
-     * @param recentTools Tools executed in recent turns, used for anaphoric/follow-up routing.
-     * @param recentUserPrompts Recent user prompts, used to maintain topic continuity.
-     * @return Minimal tool declarations JSON array, or NULL if zero tools needed.
+     * Resolves the minimal, deterministic set of tool names needed for a prompt.
+     * Used by both [routeToolsForPrompt] and prompt builders to keep token counts small.
      */
-    fun routeToolsForPrompt(
+    fun resolveToolNamesForPrompt(
         prompt: String,
         hasImage: Boolean = false,
         hasPendingToolTurn: Boolean = false,
         recentTools: List<String> = emptyList(),
         recentUserPrompts: List<String> = emptyList()
-    ): JsonArray? {
+    ): Set<String> {
         val clean = prompt.trim()
+        if (clean.isEmpty()) return emptySet()
 
         // 1. Direct Multimodal Screen / Camera Perception:
-        // When an image is already attached (from camera or screenshot), Gemini's native vision
-        // answers directly in 0.5s when NO tool schema is attached, UNLESS an explicit action/comm intent is present!
         if (hasImage && !SCREEN_INTERACTIVE_PATTERN.matcher(clean).find() && !COMMS_PATTERN.matcher(clean).find()) {
-            return null // 0 tools -> Instant single-turn multimodal vision!
+            return emptySet()
         }
 
-        // 2. Domain Intent Matching
+        // 2. Canonical Complaint Guard (e.g. "torch kharab hai", "awaz nahi aa rahi"):
+        // Never attach hardware/media/comms toggles on complaints unless explicit read/web/diagnostics requested.
+        val isComplaint = IntentRouter.isComplaintOrProblem(clean)
+
+        // 3. Domain Intent Matching
         val selectedNames = mutableSetOf<String>()
 
-        if (MEDIA_PATTERN.matcher(clean).find()) {
+        if (!isComplaint && MEDIA_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(MEDIA_TOOLS)
         }
-        if (HARDWARE_PATTERN.matcher(clean).find() || UNLOCK_PATTERN.matcher(clean).find()) {
+        if (!isComplaint && (HARDWARE_PATTERN.matcher(clean).find() || UNLOCK_PATTERN.matcher(clean).find())) {
             selectedNames.addAll(HARDWARE_TOOLS)
         }
         val isWhatsappOpen = try {
             com.aura.assistant.IshaAccessibilityService.instance?.isWhatsappChatOpen() == true
         } catch (_: Exception) { false }
-        if (COMMS_PATTERN.matcher(clean).find() || isWhatsappOpen) {
+        if ((!isComplaint && COMMS_PATTERN.matcher(clean).find()) || isWhatsappOpen) {
             selectedNames.addAll(COMMS_TOOLS)
         }
         if (TIME_PATTERN.matcher(clean).find()) {
@@ -281,11 +330,14 @@ object IshaToolRouter {
         if (DIAGNOSTICS_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(SYSTEM_DIAGNOSTICS_TOOLS)
         }
-        if (APPS_NAV_PATTERN.matcher(clean).find()) {
+        if (!isComplaint && APPS_NAV_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(APPS_NAV_TOOLS)
         }
-        if (WEB_PATTERN.matcher(clean).find()) {
+        if (WEB_PATTERN.matcher(clean).find() || IntentRouter.isLiveWebInfoQuery(clean)) {
             selectedNames.addAll(WEB_TOOLS)
+        }
+        if (!isComplaint && EVERYDAY_COMMERCE_SOCIAL_PATTERN.matcher(clean).find()) {
+            selectedNames.addAll(EVERYDAY_COMMERCE_SOCIAL_TOOLS)
         }
         if (SCREEN_INTERACTIVE_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(SCREEN_INTERACTIVE_TOOLS)
@@ -294,12 +346,17 @@ object IshaToolRouter {
             selectedNames.addAll(CODE_AND_FILE_TOOLS)
         }
 
-        // 3. Contextual Continuity & Follow-Up Resolution (Anaphora / Ellipsis):
-        // When current prompt is anaphoric/follow-up ("kya kya hai", "aur kya", "isko band karo") OR previous turn had tools:
-        val isFollowUp = FOLLOW_UP_PATTERN.matcher(clean).find()
+        // Cross-domain status bridge: if user asks status about wifi/bluetooth/hotspot/data, ensure diagnostics tools are present
+        if (clean.contains(Regex("\\b(status|connected|usage|naam|name|kiska|kitna|kitni)\\b", RegexOption.IGNORE_CASE)) &&
+            clean.contains(Regex("\\b(wifi|wi-fi|bluetooth|hotspot|data|battery|storage|network)\\b", RegexOption.IGNORE_CASE))) {
+            selectedNames.addAll(SYSTEM_DIAGNOSTICS_TOOLS)
+        }
 
-        if (selectedNames.isEmpty() && (hasPendingToolTurn || isFollowUp)) {
-            // A. Inherit tools from recent executed tools
+        // 4. Contextual Continuity & Follow-Up Resolution (Anaphora / Ellipsis):
+        val isFollowUp = FOLLOW_UP_PATTERN.matcher(clean).find()
+        val isShortEllipsis = clean.split(Regex("\\s+")).size <= 3
+
+        if (selectedNames.isEmpty() && !isComplaint && (isFollowUp || (hasPendingToolTurn && isShortEllipsis))) {
             for (t in recentTools) {
                 when {
                     MEDIA_TOOLS.contains(t) -> selectedNames.addAll(MEDIA_TOOLS)
@@ -309,12 +366,12 @@ object IshaToolRouter {
                     SYSTEM_DIAGNOSTICS_TOOLS.contains(t) -> selectedNames.addAll(SYSTEM_DIAGNOSTICS_TOOLS)
                     APPS_NAV_TOOLS.contains(t) -> selectedNames.addAll(APPS_NAV_TOOLS)
                     WEB_TOOLS.contains(t) -> selectedNames.addAll(WEB_TOOLS)
+                    EVERYDAY_COMMERCE_SOCIAL_TOOLS.contains(t) -> selectedNames.addAll(EVERYDAY_COMMERCE_SOCIAL_TOOLS)
                     SCREEN_INTERACTIVE_TOOLS.contains(t) -> selectedNames.addAll(SCREEN_INTERACTIVE_TOOLS)
                     CODE_AND_FILE_TOOLS.contains(t) -> selectedNames.addAll(CODE_AND_FILE_TOOLS)
                 }
             }
 
-            // B. Check recent user prompts for domain context if recentTools didn't capture it
             if (selectedNames.isEmpty()) {
                 for (prevPrompt in recentUserPrompts.reversed()) {
                     val prevClean = prevPrompt.trim()
@@ -329,7 +386,6 @@ object IshaToolRouter {
                 }
             }
 
-            // C. If still empty but it's an explicit follow-up question, attach core essential bundle
             if (selectedNames.isEmpty() && isFollowUp) {
                 selectedNames.addAll(TIME_PRODUCTIVITY_TOOLS)
                 selectedNames.addAll(HARDWARE_TOOLS)
@@ -338,35 +394,44 @@ object IshaToolRouter {
             }
         }
 
-        // 4. Pure Conversation / Greetings / Logic / QA:
-        // No action intent matched -> Return NULL (0 Tools)!
-        // This drops the payload from 165KB to <2KB and response time from 3s to <1s!
-        // Prevents conversational Hindi sentences with 'aur' (and) from bloating with 80+ tools.
+        // 5. Pure Conversation / Greetings / Complaints / QA -> emptySet() (0 Tools)
         if (selectedNames.isEmpty()) {
-            return null
+            return emptySet()
         }
 
-        // 5. Multi-Step Chained Intent or Multi-Domain Intent:
-        // If an action intent was matched AND prompt has chaining keywords ("aur", "phir", "then")
-        // or spans multiple domains, provide full tool set for Gemini chaining.
-        val domainMatches = listOf(
-            MEDIA_PATTERN.matcher(clean).find(),
-            HARDWARE_PATTERN.matcher(clean).find(),
-            UNLOCK_PATTERN.matcher(clean).find(),
-            COMMS_PATTERN.matcher(clean).find(),
-            TIME_PATTERN.matcher(clean).find(),
-            DIAGNOSTICS_PATTERN.matcher(clean).find(),
-            APPS_NAV_PATTERN.matcher(clean).find(),
-            WEB_PATTERN.matcher(clean).find(),
-            SCREEN_INTERACTIVE_PATTERN.matcher(clean).find(),
-            CODE_AND_FILE_PATTERN.matcher(clean).find()
-        ).count { it }
-
-        if (CHAINING_PATTERN.matcher(clean).find() || domainMatches > 2 || (clean.contains(",") && selectedNames.size > 2)) {
-            return IshaToolRegistry.getGeminiToolDeclarations()
+        // 6. Chained Action Union (WITHOUT exploding to all 112 tools on Hindi "aur"!)
+        // If chaining keywords ("aur", "phir", "then") appear AND tools matched, include open_app/screen_context
+        // if interactive chaining is likely, keeping total schema lean (~6-25 tools instead of ~165KB/112 tools).
+        if (CHAINING_PATTERN.matcher(clean).find()) {
+            if ("take_screenshot" in selectedNames || "open_camera" in selectedNames) {
+                selectedNames.addAll(setOf("send_whatsapp_media", "share_media"))
+            }
+            if ("write_local_file" in selectedNames) {
+                selectedNames.add("open_local_file")
+            }
         }
 
-        // 6. Return only the pruned declarations for the detected domain
+        return selectedNames
+    }
+
+    /**
+     * Determines the optimal, minimal set of tool declarations for a given prompt.
+     */
+    fun routeToolsForPrompt(
+        prompt: String,
+        hasImage: Boolean = false,
+        hasPendingToolTurn: Boolean = false,
+        recentTools: List<String> = emptyList(),
+        recentUserPrompts: List<String> = emptyList()
+    ): JsonArray? {
+        val selectedNames = resolveToolNamesForPrompt(
+            prompt = prompt,
+            hasImage = hasImage,
+            hasPendingToolTurn = hasPendingToolTurn,
+            recentTools = recentTools,
+            recentUserPrompts = recentUserPrompts
+        )
+        if (selectedNames.isEmpty()) return null
         return IshaToolRegistry.getSpecificToolDeclarations(selectedNames)
     }
 }

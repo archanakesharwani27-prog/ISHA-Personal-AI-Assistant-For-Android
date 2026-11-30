@@ -18,6 +18,12 @@ enum class PolicyDecision {
 object PolicyEngine {
 
     fun evaluate(toolName: String, riskLevel: RiskLevel): PolicyDecision {
+        if (riskLevel == RiskLevel.CRITICAL) return PolicyDecision.DENY_UNSAFE
+        if (toolName.startsWith("delete_") || toolName.startsWith("send_") ||
+            toolName in setOf("make_call", "accept_call", "decline_call", "chat_on_whatsapp",
+                "start_continuous_chat", "instagram_send_dm", "instagram_comment_post", "whatsapp_post_status")) {
+            return PolicyDecision.REQUIRE_CONFIRMATION
+        }
         return when (toolName) {
             "empty_recycle_bin", "manage_app_storage" -> PolicyDecision.REQUIRE_CONFIRMATION
             "send_sos" -> PolicyDecision.REQUIRE_CONFIRMATION

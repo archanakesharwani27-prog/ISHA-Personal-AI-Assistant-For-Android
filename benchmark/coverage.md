@@ -1,0 +1,28 @@
+# Local Android controls
+
+Minimum supported OS is API 26. Each group lists the preconditions, offline behavior after parsing, and evidence needed on a real phone. Free-form live voice and cloud planning need their provider connection. These are validation criteria; measured device results are recorded separately.
+
+| Tools | Prerequisites and offline support | Independent success observation |
+|---|---|---|
+| get_current_time, calculate, get_battery_status, get_storage_space, check_device_health, get_daily_briefing, jarvis_status_briefing, get_device_connectivity_and_usage, get_running_apps | Local system services; usage access for other apps' usage | Compare returned values with each Android service and identify unavailable fields |
+| get_location, get_wifi_networks | Location permission/services, Wi-Fi scan access; local signals | Fix with timestamp or matching scan list |
+| set_volume, set_brightness, set_dnd, toggle_dark_mode | Local audio, write settings for system brightness, DND access for interruption filter, supported theme setting | Read back exact stream, brightness, filter or active mode |
+| toggle_flashlight, play_siren, stop_siren | Available flash camera and audio output respectively; local | Matching camera callback or siren playback state |
+| toggle_wifi, toggle_hotspot, toggle_bluetooth, set_navigation_mode, open_system_settings | OS-dependent settings panels, Bluetooth grants or Accessibility; local | System reports requested state; distinguish panel opened |
+| open_app, open_camera, lock_device, unlock_device | Installed activity, Accessibility for lock, Android authentication for secure keyguard; local | Foreground package, camera output if requested, keyguard state |
+| create_alarm, set_timer, add_calendar_event, create_quick_note | Clock/calendar handler or local storage; local | Inspect expected date, time, timer duration, calendar entry or note |
+| make_call, accept_call, decline_call, emergency_sos, get_recent_calls | Telephony and appropriate call/answer/log permission or role; cellular service | Correct number and call transition or log entry; use controlled test numbers |
+| manage_contacts, get_contacts_list, query_contact, remember_contact | Contacts grant for device contacts, private vault for remembered contacts; local | Read back intended name and number; prompt for ambiguous matches |
+| identify_caller, get_latest_news, check_internet_speed, web_search, search_internet, check_app_update | Network for remote sources; caller lookup also has local data | Source and requested information or measurement |
+| send_sms, read_recent_sms, send_email | SMS grant and cellular service; email client/account and network for delivery | Correct test recipient and message, distinguish composition, dispatch and delivery |
+| send_whatsapp, send_whatsapp_media, chat_on_whatsapp, whatsapp_post_status, whatsapp_trigger_backup, whatsapp_open_settings, delete_whatsapp_media, stop_continuous_chat | Correct WhatsApp edition, unlocked UI, Accessibility, media access for attachments; network for remote effects | Intended chat and outgoing bubble/attachment, actual backup state, removed test fixture or stopped conversation |
+| type_message, find_and_tap, screen_tap, screen_scroll, autonomous_ui_action, dismiss_screen_popups, press_system_key, get_screen_context, read_screen_text, take_screenshot | Accessibility, unlocked visible window, screenshot support; local | Package and window match, changed text, viewport, target node or valid screenshot |
+| get_clipboard_text, set_clipboard, read_notifications, clear_notifications, toggle_message_announcements | Foreground clipboard access or notification listener; local | Read content, inspect notification keys before/after or read back preference |
+| media_control, play_media, play_youtube, spotify_control, youtube_interact, clear_youtube_history | Installed player/session or supported unlocked UI; network for streaming | Inspect media identity and playback state or account UI outcome |
+| get_media_storage_stats, show_recent_media, organize_gallery, share_media | Media type grants and scoped storage; local except share receiver | Compare media IDs/album or displayed item; chooser launch confirms chooser only |
+| search_files, write_local_file, open_local_file, delete_file, empty_recycle_bin | Accessible path, storage grant or picker consent; local | Match path, bytes, viewer, or trash/deletion state of specific fixture |
+| instagram_comment_post, instagram_like_post, instagram_navigate, instagram_post_story, instagram_send_dm, telegram_action, twitter_control, snapchat_control | Installed app, signed-in test account, supported Accessibility UI; network for account effects | Correct target account, post/chat and resulting activity |
+| food_delivery_control, ride_booking_control, shopping_control, upi_payment_control, navigate_maps | Supported provider app, network and location where needed | Verify destination/cart/draft on test account; provider controls payment authentication |
+| install_store_app, manage_app_storage, perform_app_action, browser_control, clear_chrome_history | Store/browser/settings and required user consent; local UI, network for downloads | Installed package, target app state, specific history or storage change |
+| remember_fact, recall_memory, teach_command_rule, run_named_routine | User profile and local memory/routine storage; offline for local steps | Recall in correct account after restart or verify every step |
+| execute_code, synthesize_action, cross_app_workflow | Depends on constituent operations and app support | Independently verify each step, report uncertain or blocked effects |

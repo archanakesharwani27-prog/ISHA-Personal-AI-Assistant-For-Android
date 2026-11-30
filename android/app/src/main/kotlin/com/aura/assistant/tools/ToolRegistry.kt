@@ -152,18 +152,29 @@ class IshaToolAdapter(
     override val requiresConfirmation: Boolean = false
 ) : IshaTool {
     override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult {
+        val permission = when (name) {
+            "send_sms" -> android.Manifest.permission.SEND_SMS
+            "read_recent_sms" -> android.Manifest.permission.READ_SMS
+            "get_recent_calls" -> android.Manifest.permission.READ_CALL_LOG
+            "get_contacts_list" -> android.Manifest.permission.READ_CONTACTS
+            else -> null
+        }
+        if (permission != null && !context.hasPermission(permission)) {
+            return ToolResult(toolId = id, status = ToolStatus.UNAVAILABLE,
+                message = "Enable ${permission.substringAfterLast('.')} in Android app permissions for this action.")
+        }
         val resultJson = com.aura.assistant.ai.IshaToolRegistry.executeTool(context.applicationContext, name, arguments)
         val status = resultJson.get("status")?.asString ?: "success"
         val message = resultJson.get("message")?.asString
             ?: resultJson.get("error")?.asString
             ?: status
-        return if (status == "error" || status == "failed") {
+        return if (status in setOf("error", "failed", "not_found", "unsupported", "permission_needed", "needs_clarification", "blocked", "cancelled")) {
             ToolResult(
                 toolId = id,
                 status = ToolStatus.FAILED,
                 message = message,
                 data = resultJson,
-                retryable = true
+                retryable = status == "error" || status == "failed"
             )
         } else {
             ToolResult.success(

@@ -219,23 +219,23 @@ class ExperienceDao(private val dbHelper: AuraExperienceDatabase.Helper) {
  * strategy ranking, and dynamic prompt injection.
  * Fully inspectable via Android Studio Database Inspector (aura_experience.db).
  */
-class AuraExperienceDatabase private constructor(context: Context) {
+class AuraExperienceDatabase private constructor(context: Context, account: String) {
 
     companion object {
         private const val TAG = "AuraExperienceDB"
         private const val DB_NAME = "aura_experience.db"
         private const val DB_VERSION = 1
 
-        @Volatile
-        private var instance: AuraExperienceDatabase? = null
+        private val instances = mutableMapOf<String, AuraExperienceDatabase>()
 
-        fun getInstance(context: Context): AuraExperienceDatabase =
-            instance ?: synchronized(this) {
-                instance ?: AuraExperienceDatabase(context.applicationContext).also { instance = it }
-            }
+        @Synchronized
+        fun getInstance(context: Context): AuraExperienceDatabase {
+            val account = MemoryAccount.current(context)
+            return instances.getOrPut(account) { AuraExperienceDatabase(context.applicationContext, account) }
+        }
     }
 
-    class Helper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    class Helper(context: Context, account: String) : SQLiteOpenHelper(context, "${account}_$DB_NAME", null, DB_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("""
                 CREATE TABLE IF NOT EXISTS experience_records (
@@ -304,7 +304,7 @@ class AuraExperienceDatabase private constructor(context: Context) {
         }
     }
 
-    private val helper = Helper(context)
+    private val helper = Helper(context, account)
     val experienceDao = ExperienceDao(helper)
 
     /**
