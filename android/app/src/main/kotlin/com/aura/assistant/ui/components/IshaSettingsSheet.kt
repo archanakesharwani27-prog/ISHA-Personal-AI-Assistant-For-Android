@@ -1770,7 +1770,7 @@ private fun AboutAppSubPage(
                 InfoRow(label = "Conversational Brain", value = "ConversationalReactionEngine")
                 InfoRow(label = "Adaptive Memory", value = "ExperienceMemory & LessonStore")
                 InfoRow(label = "Security Governance", value = "PolicyEngine & ConfirmationEngine")
-                InfoRow(label = "Background Engine", value = "ISHA TaskManager & RoutineEngine")
+                InfoRow(label = "Background Engine", value = "RoutineEngine & LocalCommandPlanner")
                 InfoRow(label = "Live Voice Model", value = "ISHA Neural Voice Native")
                 InfoRow(label = "Barge-In Engine", value = "Natural Context-Preserving")
                 InfoRow(label = "Wake Engine", value = "OpenWakeWord ONNX (Calibrated 0.55)")

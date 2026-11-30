@@ -17,7 +17,6 @@ WAKEWORD_ASSETS = ASSETS_DIR / "wakeword"
 MEL_PATH = str(WAKEWORD_ASSETS / "melspectrogram.onnx")
 EMB_PATH = str(WAKEWORD_ASSETS / "embedding_model.onnx")
 OUTPUT_ONNX = WAKEWORD_ASSETS / "hey_isha.onnx"
-BACKUP_ONNX = ASSETS_DIR / "hey_isha.onnx"
 
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1280      # 80ms
@@ -378,11 +377,6 @@ torch.onnx.export(
     dynamo=False
 )
 print(f"Saved: {OUTPUT_ONNX} ({OUTPUT_ONNX.stat().st_size / 1024:.1f} KB)")
-
-# Also save copy to assets root
-import shutil
-shutil.copy2(str(OUTPUT_ONNX), str(BACKUP_ONNX))
-print(f"Saved backup: {BACKUP_ONNX}")
 
 # ── Validation Test with openWakeWord
 print("\n" + "=" * 60)
