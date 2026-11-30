@@ -18,16 +18,11 @@ import androidx.core.app.NotificationCompat
 import android.provider.Settings
 import kotlin.math.abs
 import kotlin.math.sqrt
-import com.rementia.openwakeword.lib.WakeWordEngine
-import com.rementia.openwakeword.lib.model.WakeWordModel
-import com.rementia.openwakeword.lib.model.DetectionMode
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import com.aura.assistant.audio.IshaDiagnostics
 import com.aura.assistant.audio.AuraDiagnostics
@@ -36,6 +31,11 @@ import com.aura.assistant.audio.MicOwnershipManager
 import com.aura.assistant.audio.MicOwner
 import com.aura.assistant.wakeword.HeyIshaDetector
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.aura.assistant.wakeword.WakeWordConfirmation
 import android.annotation.SuppressLint as SL
 
 import android.hardware.Sensor
@@ -82,21 +82,10 @@ class WakeWordService : Service(), SensorEventListener {
 
         private const val TAG = "AuraWakeWord"
 
-        // Audio config
-        private const val SAMPLE_RATE   = 16_000
-        private const val FRAME_SIZE    = 512   // ~32 ms per frame @ 16 kHz
-
-        private const val COOLDOWN_MS     = 5_000L  // 5.0s cooldown after trigger to prevent echo
-
-        // ── Google/Alexa-style N-Consecutive-Frames Confirmation ──────────────
-        // Anti-false-positive calibration (calibrated for sustained phoneme cluster):
-        // Rejects room noise, casual chatter, claps, doors, and TV dialogue.
-        // A single frame (80ms) can NEVER trigger the wake word under any circumstance!
-        private const val MIN_SCORE              = 0.68f  // Keyword score threshold (~240ms sustained)
-        private const val HIGH_CONFIDENCE_SCORE  = 0.86f  // High-confidence threshold (minimum 2 frames / ~160ms required)
-        private const val CONFIRM_FRAMES         = 3      // 3 consecutive frames (~240ms) required for standard score
-        private const val HIGH_CONF_FRAMES       = 2      // 2 consecutive frames required (~160ms) to reject single noise spikes
-        private const val MIN_RMS_ENERGY         = 0.015  // Speech energy floor to reject ambient room noise
+        private const val COOLDOWN_MS = 5_000L
+        private const val ECHO_SETTLE_MS = 1_500L
+        // Also serialize service recreation while the old worker is releasing AudioRecord.
+        private val wakeCapture = Mutex()
 
         // AURA Calibrated Double Quick-Shake Config
         private const val SHAKE_THRESHOLD       = 3.25f // Calibrated shake peak (3.25g)
@@ -116,23 +105,12 @@ class WakeWordService : Service(), SensorEventListener {
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var lastTriggerTime = 0L
-
-    // N-consecutive-frames counter (Google KWS style)
-    @Volatile private var consecutiveFramesAboveThreshold = 0
-
-    // openWakeWord ONNX acoustic keyword engine (fallback for non-Isha models)
-    private var wakeWordEngine: WakeWordEngine? = null
-    private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob() + CoroutineExceptionHandler { _, t ->
-        Log.e(TAG, "WakeWord serviceScope caught uncaught exception: ${t.message}", t)
-    })
+    private var nextWakeAt = 0L
+    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Wake worker failed", e) })
     private var detectionJob: Job? = null
-
-    // ── HeyIshaDetector (custom 128-dim mel ONNX pipeline) ─────────────────────
-    private var heyIshaDetector: HeyIshaDetector? = null
-    private var heyIshaAudioRecord: AudioRecord? = null
-    private var heyIshaJob: Job? = null
-    @Volatile private var heyIshaConsecutive = 0
+    private var captureGeneration = 0
+    private var retryDelay = 1_500L
+    private val retryWake = Runnable { startWakeEngine() }
 
     // AURA Quick Shake state
     private var shakePeakCount = 0
@@ -154,7 +132,7 @@ class WakeWordService : Service(), SensorEventListener {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     Log.i(TAG, "Screen turned ON")
-                    if (isRunning && wakeEnabled && !isPaused && wakeWordEngine == null) {
+                    if (isRunning && wakeEnabled && !isPaused && detectionJob == null) {
                         startWakeEngine()
                     }
                 }
@@ -166,6 +144,7 @@ class WakeWordService : Service(), SensorEventListener {
                 ACTION_TTS_END -> {
                     Log.i(TAG, "TTS finished — resuming wake mic after 1800ms delay (echo settling)")
                     isTtsSpeaking = false
+                    nextWakeAt = maxOf(nextWakeAt, SystemClock.elapsedRealtime() + ECHO_SETTLE_MS)
                     // Resume with 1800ms delay to let speaker audio fully decay from mic input.
                     handler.postDelayed({
                         if (isRunning && wakeEnabled && !isPaused && !isTtsSpeaking) {
@@ -266,15 +245,8 @@ class WakeWordService : Service(), SensorEventListener {
             ACTION_RESUME -> {
                 isPaused = false
                 isRunning = true
-                consecutiveFramesAboveThreshold = 0
-                lastTriggerTime = System.currentTimeMillis() + 1500L // 1.5s grace period on resume
-                // Add 1500ms delay before opening mic so speaker echoes/ambient chatter settle completely
-                handler.removeCallbacksAndMessages("WAKE_RESUME_TOKEN")
-                handler.postAtTime({
-                    if (!isPaused && wakeEnabled && !isTtsSpeaking) {
-                        startWakeEngine()
-                    }
-                }, "WAKE_RESUME_TOKEN", SystemClock.uptimeMillis() + 1500L)
+                nextWakeAt = maxOf(nextWakeAt, SystemClock.elapsedRealtime() + ECHO_SETTLE_MS)
+                startWakeEngine()
                 return START_STICKY
             }
             ACTION_CONFIG -> {
@@ -469,366 +441,125 @@ class WakeWordService : Service(), SensorEventListener {
     // ── Audio Recording Loop with Duty-Cycling and Cadence Filtering ─────────
 
     private fun startListening() {
-        startShakeSensor()
-        if (wakeEnabled && !isPaused && !isTtsSpeaking) {
-            startWakeEngine()
-        } else {
-            pauseWakeEngine()
-        }
         isRunning = true
+        startShakeSensor()
+        if (wakeEnabled && !isPaused && !isTtsSpeaking) startWakeEngine() else pauseWakeEngine()
     }
 
-    private fun isAssetFileValid(path: String): Boolean {
-        return try {
-            assets.open(path).use { stream ->
-                val buf = ByteArray(64)
-                stream.read(buf) > 0
-            }
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    private fun getAssetSize(path: String): Long {
-        return try {
-            assets.open(path).use { it.available().toLong() }
-        } catch (_: Exception) {
-            0L
-        }
-    }
-
-    private fun areModelFilesReady(): Boolean {
-        val hasMel = isAssetFileValid("melspectrogram.onnx") || isAssetFileValid("wakeword/melspectrogram.onnx")
-        val hasEmb = isAssetFileValid("embedding_model.onnx") || isAssetFileValid("wakeword/embedding_model.onnx")
-        val hasIsha = (isAssetFileValid("hey_isha.onnx") && getAssetSize("hey_isha.onnx") > 1000) ||
-                      (isAssetFileValid("wakeword/hey_isha.onnx") && getAssetSize("wakeword/hey_isha.onnx") > 1000)
-        val hasMira = (isAssetFileValid("hey_mira.onnx") && getAssetSize("hey_mira.onnx") > 1000) ||
-                      (isAssetFileValid("wakeword/hey_mira.onnx") && getAssetSize("wakeword/hey_mira.onnx") > 1000)
-        val hasAura = (isAssetFileValid("wakeword/hey_aura.onnx") && getAssetSize("wakeword/hey_aura.onnx") > 1000)
-        return hasMel && hasEmb && (hasIsha || hasMira || hasAura)
-    }
-
-    // ── Hybrid engine init ────────────────────────────────────────────────────
-
-    /**
-     * Returns true if hey_isha.onnx is available and small enough to use
-     * our custom HeyIshaDetector (128-dim mel pipeline).
-     * Returns false → fall back to WakeWordEngine for other models.
-     */
-    private fun shouldUseHeyIshaDetector(): Boolean {
-        // Return false: hey_isha.onnx is trained directly on Google openWakeWord embeddings (16x96),
-        // so WakeWordEngine (xyz.rementia:openwakeword) executes it directly with maximum accuracy and stability.
-        return false
-    }
-
-    /**
-     * Start the standalone HeyIshaDetector loop.
-     * Opens its own AudioRecord, feeds 512-sample frames into HeyIshaDetector,
-     * and fires onTriggerDetected on confirmation.
-     */
-    @SuppressLint("MissingPermission")
-    private fun startHeyIshaDetector() {
-        if (heyIshaDetector != null) return
-        val modelPath = if (isAssetFileValid("wakeword/hey_isha.onnx")) "wakeword/hey_isha.onnx" else "hey_isha.onnx"
-        try {
-            val detector = HeyIshaDetector(assets, modelPath)
-            heyIshaDetector = detector
-            Log.i(TAG, "HeyIshaDetector loaded from assets/$modelPath")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to load HeyIshaDetector — falling back to WakeWordEngine", e)
-            heyIshaDetector = null
-            initWakeWordEngineFallback()
-            return
-        }
-
-        val minBufSize = AudioRecord.getMinBufferSize(
-            HeyIshaDetector.SAMPLE_RATE,
-            android.media.AudioFormat.CHANNEL_IN_MONO,
-            android.media.AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(HeyIshaDetector.FRAME_SIZE * 4)
-
-        val audioRecord = try {
-            AudioRecord(
-                android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                HeyIshaDetector.SAMPLE_RATE,
-                android.media.AudioFormat.CHANNEL_IN_MONO,
-                android.media.AudioFormat.ENCODING_PCM_16BIT,
-                minBufSize
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "HeyIsha AudioRecord create failed", e)
-            heyIshaDetector?.close(); heyIshaDetector = null
-            return
-        }
-
-        heyIshaAudioRecord = audioRecord
-        audioRecord.startRecording()
-        heyIshaConsecutive = 0
-        IshaDiagnostics.updateWake { it.copy(modelLoaded = true, inferenceRunning = true) }
-        Log.i(TAG, "HeyIshaDetector AudioRecord started (buffer=$minBufSize)")
-
-        heyIshaJob?.cancel()
-        heyIshaJob = serviceScope.launch(Dispatchers.IO) {
-            val buf = ShortArray(HeyIshaDetector.FRAME_SIZE)
-            val detector = heyIshaDetector ?: return@launch
-            while (isActive) {
-                val read = audioRecord.read(buf, 0, buf.size)
-                if (read <= 0) continue
-
-                val score = detector.process(buf.copyOf(read))
-                if (score < 0f) continue  // Not enough samples yet
-
-                val rms = HeyIshaDetector.calculateRms(buf, read)
-                val now = System.currentTimeMillis()
-                if (score >= HeyIshaDetector.MIN_SCORE && rms >= HeyIshaDetector.MIN_RMS_ENERGY) {
-                    heyIshaConsecutive++
-                    if (score >= 0.10f) {
-                        Log.d(TAG, "HeyIsha score=$score consecutive=$heyIshaConsecutive rms=$rms")
-                    }
-                } else {
-                    if (heyIshaConsecutive > 0) {
-                        Log.d(TAG, "HeyIsha streak reset (score=$score, rms=$rms)")
-                    }
-                    heyIshaConsecutive = 0
-                }
-
-                val triggered = (score >= HeyIshaDetector.HIGH_CONFIDENCE_SCORE && heyIshaConsecutive >= HeyIshaDetector.HIGH_CONF_FRAMES) ||
-                                heyIshaConsecutive >= HeyIshaDetector.CONFIRM_FRAMES
-                if (triggered && (now - lastTriggerTime > COOLDOWN_MS)) {
-                    heyIshaConsecutive = 0
-                    lastTriggerTime = now
-                    Log.i(TAG, "Hey Isha CONFIRMED! score=$score (rms=$rms) — triggering")
-                    detector.reset()
-                    handler.post {
-                        stopHeyIshaDetector()
-                        onTriggerDetected("wake", score, "Hey Isha")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun stopHeyIshaDetector() {
-        heyIshaJob?.cancel(); heyIshaJob = null
-        heyIshaConsecutive = 0
-        try {
-            heyIshaAudioRecord?.stop()
-            heyIshaAudioRecord?.release()
-        } catch (_: Exception) {}
-        heyIshaAudioRecord = null
-        heyIshaDetector?.close(); heyIshaDetector = null
-        IshaDiagnostics.updateWake { it.copy(inferenceRunning = false) }
-        Log.i(TAG, "HeyIshaDetector stopped")
-    }
-
-    // Engine reflection fields for real-time RMS speech energy check
-    private var engineProcessorsField: java.lang.reflect.Field? = null
-    private var modelAudioProcField: java.lang.reflect.Field? = null
-    private var rawBufferField: java.lang.reflect.Field? = null
-    @Volatile private var rmsReflectionWarned = false
-
-    private fun calculateEngineRms(engine: WakeWordEngine): Double {
-        return try {
-            if (engineProcessorsField == null) {
-                engineProcessorsField = engine.javaClass.getDeclaredField("modelProcessors").apply { isAccessible = true }
-            }
-            val processors = engineProcessorsField?.get(engine) as? Map<*, *>
-            val firstProcessor = processors?.values?.firstOrNull() ?: return 1.0
-            if (modelAudioProcField == null) {
-                modelAudioProcField = firstProcessor.javaClass.getDeclaredField("audioProcessor").apply { isAccessible = true }
-            }
-            val audioProcessor = modelAudioProcField?.get(firstProcessor) ?: return 1.0
-            if (rawBufferField == null) {
-                rawBufferField = audioProcessor.javaClass.getDeclaredField("rawDataBuffer").apply { isAccessible = true }
-            }
-            val rawDataBuffer = rawBufferField?.get(audioProcessor) as? java.util.ArrayDeque<*> ?: return 1.0
-
-            val array = try {
-                rawDataBuffer.toArray()
-            } catch (_: Exception) {
-                null
-            } ?: return 1.0
-
-            if (array.isEmpty()) return 1.0
-            val samplesToTake = minOf(array.size, 1280)
-            var sumSq = 0.0
-            val startIdx = array.size - samplesToTake
-            for (i in startIdx until array.size) {
-                val s = (array[i] as? Float)?.toDouble() ?: 0.0
-                sumSq += s * s
-            }
-            if (samplesToTake > 0) sqrt(sumSq / samplesToTake) else 1.0
-        } catch (e: Exception) {
-            if (!rmsReflectionWarned) {
-                rmsReflectionWarned = true
-                Log.w(TAG, "WakeWordEngine RMS reflection unavailable (${e.javaClass.simpleName}: ${e.message}); falling back to model-only threshold")
-            }
-            1.0
-        }
-    }
-
-    /**
-     * Fallback: initialise the openWakeWord/rementia WakeWordEngine for non-Isha models.
-     */
-    private fun initWakeWordEngineFallback() {
-        if (wakeWordEngine != null) return
-        val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
-            this,
-            android.Manifest.permission.RECORD_AUDIO
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!hasAudioPerm) {
-            Log.w(TAG, "RECORD_AUDIO permission not granted yet. Wake engine startup deferred.")
-            return
-        }
-
-        try {
-            val models = mutableListOf<WakeWordModel>()
-            val hasIsha = (isAssetFileValid("wakeword/hey_isha.onnx") && getAssetSize("wakeword/hey_isha.onnx") > 1000) ||
-                          (isAssetFileValid("hey_isha.onnx") && getAssetSize("hey_isha.onnx") > 1000)
-            val hasAura = isAssetFileValid("wakeword/hey_aura.onnx") && getAssetSize("wakeword/hey_aura.onnx") > 1000
-            val phrasePath = when {
-                isAssetFileValid("wakeword/hey_isha.onnx") && getAssetSize("wakeword/hey_isha.onnx") > 1000 -> "wakeword/hey_isha.onnx"
-                isAssetFileValid("hey_isha.onnx") && getAssetSize("hey_isha.onnx") > 1000                   -> "hey_isha.onnx"
-                hasAura                                                                                     -> "wakeword/hey_aura.onnx"
-                isAssetFileValid("hey_mira.onnx")                                                           -> "hey_mira.onnx"
-                else                                                                                        -> "wakeword/hey_mira.onnx"
-            }
-            val phraseName = if (hasIsha) "Hey Isha" else if (hasAura) "Hey Aura" else "Hey ISHA"
-            val threshold = if (hasIsha) 0.62f else 0.58f
-            models.add(WakeWordModel(name = phraseName, modelPath = phrasePath, threshold = threshold))
-
-            val engine = WakeWordEngine(
-                context = applicationContext,
-                models = models,
-                detectionMode = DetectionMode.SINGLE_BEST,
-                detectionCooldownMs = 0L,
-                scope = serviceScope
-            )
-            wakeWordEngine = engine
-            IshaDiagnostics.updateWake { it.copy(modelLoaded = true) }
-
-            detectionJob?.cancel()
-            detectionJob = serviceScope.launch {
-                engine.scores
-                    .onEach { scoreItem ->
-                        val score = scoreItem.score
-                        val now   = System.currentTimeMillis()
-                        val rms   = calculateEngineRms(engine)
-
-                        if (score >= 0.15f) {
-                            Log.d(TAG, "KWS score=$score for ${scoreItem.model.name} (rms=$rms)")
-                        }
-
-                        if (score >= MIN_SCORE && rms >= MIN_RMS_ENERGY) {
-                            consecutiveFramesAboveThreshold++
-                        } else {
-                            consecutiveFramesAboveThreshold = 0
-                        }
-
-                        val isTriggered = (consecutiveFramesAboveThreshold >= CONFIRM_FRAMES) ||
-                                          (score >= HIGH_CONFIDENCE_SCORE && consecutiveFramesAboveThreshold >= HIGH_CONF_FRAMES)
-                        if (isTriggered && (now - lastTriggerTime > COOLDOWN_MS)) {
-                            consecutiveFramesAboveThreshold = 0
-                            lastTriggerTime = now
-                            Log.i(TAG, "Wake word CONFIRMED! '${scoreItem.model.name}' (score=$score, rms=$rms)")
-                            handler.post {
-                                pauseWakeEngine()
-                                onTriggerDetected("wake", score, scoreItem.model.name)
-                            }
-                        }
-                    }
-                    .collect()
-            }
-
-            engine.start()
-            IshaDiagnostics.updateWake { it.copy(inferenceRunning = true, modelLoaded = true) }
-            Log.i(TAG, "WakeWordEngine (fallback) started for ${models.map { it.name }}")
-        } catch (e: Throwable) {
-            Log.e(TAG, "Failed to initialize WakeWordEngine fallback", e)
-            MicOwnershipManager.releaseOwnership(MicOwner.WAKE_WORD)
-            IshaDiagnostics.updateWake { it.copy(micOwned = false, inferenceRunning = false) }
-        }
-    }
-
+    /** Called on the main thread. A worker owns its recorder, detector and native sessions. */
     private fun startWakeEngine() {
-        if (!wakeEnabled || isPaused || isTtsSpeaking) return
-        if (!MicOwnershipManager.requestOwnership(MicOwner.WAKE_WORD)) {
-            Log.w(TAG, "Mic currently owned by ${MicOwnershipManager.currentOwner.value} — deferring wake engine")
-            IshaDiagnostics.updateWake { it.copy(micOwned = false) }
+        handler.removeCallbacks(retryWake)
+        if (!isRunning || !wakeEnabled || isPaused || isTtsSpeaking || detectionJob != null) return
+        val granted = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        IshaDiagnostics.updateWake { it.copy(permissionGranted = granted, serviceRunning = true) }
+        if (!granted) return
+        val waitMs = nextWakeAt - SystemClock.elapsedRealtime()
+        if (waitMs > 0) {
+            handler.postDelayed(retryWake, waitMs)
             return
         }
-        IshaDiagnostics.updateWake { it.copy(micOwned = true, serviceRunning = true) }
 
-        // ── Hybrid routing: HeyIshaDetector for hey_isha.onnx, WakeWordEngine for others ──
-        if (shouldUseHeyIshaDetector()) {
-            if (heyIshaDetector == null) {
-                startHeyIshaDetector()
+        val generation = captureGeneration
+        var result: Float? = null
+        val job = serviceScope.launch {
+            wakeCapture.withLock {
+                if (!MicOwnershipManager.requestOwnership(MicOwner.WAKE_WORD)) return@withLock
+                try {
+                    result = listenForWake()
+                } finally {
+                    MicOwnershipManager.releaseOwnership(MicOwner.WAKE_WORD)
+                    IshaDiagnostics.updateWake { it.copy(micOwned = false, modelLoaded = false, inferenceRunning = false) }
+                }
             }
-            return
         }
+        detectionJob = job
+        job.invokeOnCompletion { failure ->
+            handler.post {
+                if (detectionJob !== job) return@post
+                detectionJob = null
+                if (!isRunning || !wakeEnabled || isPaused || isTtsSpeaking) return@post
+                val score = result
+                if (generation == captureGeneration && score != null) {
+                    retryDelay = 1_500L
+                    nextWakeAt = SystemClock.elapsedRealtime() + COOLDOWN_MS
+                    onTriggerDetected("wake", score, "Hey Isha")
+                    // If Android prevents the voice activity from opening, re-arm after cooldown.
+                    handler.postDelayed(retryWake, COOLDOWN_MS)
+                } else {
+                    if (failure != null && failure !is kotlinx.coroutines.CancellationException) {
+                        Log.w(TAG, "Wake capture failed", failure)
+                    }
+                    val wait = if (generation != captureGeneration) 0L else retryDelay
+                    if (wait > 0) retryDelay = (retryDelay * 2).coerceAtMost(15_000L)
+                    handler.postDelayed(retryWake, wait)
+                }
+            }
+        }
+    }
 
-        // Fallback: openWakeWord/rementia engine for hey_mira / hey_aura
-        if (!areModelFilesReady()) {
-            Log.w(TAG, "Wake model files not ready — deferring")
-            return
+    @SuppressLint("MissingPermission")
+    private suspend fun listenForWake(): Float? {
+        val minBytes = AudioRecord.getMinBufferSize(HeyIshaDetector.SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        check(minBytes > 0) { "16 kHz microphone unavailable ($minBytes)" }
+        HeyIshaDetector(assets).use { detector ->
+            val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, HeyIshaDetector.SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBytes, HeyIshaDetector.FRAME_SIZE * 4))
+            try {
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) { "Microphone initialization failed" }
+                recorder.startRecording()
+                check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Microphone did not start" }
+                IshaDiagnostics.updateWake { it.copy(micOwned = true, modelLoaded = true, inferenceRunning = true) }
+                val frame = ShortArray(HeyIshaDetector.FRAME_SIZE)
+                var filled = 0
+                var voicedFramesLeft = 0
+                val confirmation = WakeWordConfirmation()
+                while (kotlinx.coroutines.currentCoroutineContext().isActive &&
+                    MicOwnershipManager.currentOwner.value == MicOwner.WAKE_WORD) {
+                    val count = recorder.read(frame, filled, frame.size - filled, AudioRecord.READ_NON_BLOCKING)
+                    check(count >= 0) { "Microphone read failed ($count)" }
+                    filled += count
+                    if (filled < frame.size) {
+                        delay(12)
+                        continue
+                    }
+                    filled = 0
+                    val score = detector.process(frame)
+                    val energy = frame.sumOf { it.toDouble() * it }
+                    val rms = sqrt(energy / frame.size) / 32768.0
+                    // ── RMS gate (tuned for LAVA LEX402 physical hardware) ──────────────────────
+                    // 0.030 ≈ quiet spoken voice at arm's length. Room noise / TV / music typically
+                    // stays below 0.015–0.020. Raising the gate from 0.015→0.030 blocks most
+                    // ambient-noise false triggers while keeping natural-voice detection intact.
+                    // voicedFramesLeft hangover reduced 8→5 frames (~60ms) to shrink the window
+                    // during which a trailing silent/noise frame can still count as "voiced".
+                    voicedFramesLeft = if (rms >= 0.030) 5 else (voicedFramesLeft - 1).coerceAtLeast(0)
+                    // Extra guard: even if hangover says voiced, instantaneous RMS must be ≥ 0.012
+                    // (very low bar, just blocks dead-silent frames from scoring as speech).
+                    val activelyVoiced = voicedFramesLeft > 0 && rms >= 0.012
+                    if (confirmation.accepts(score, activelyVoiced)) return score
+                }
+            } finally {
+                runCatching { recorder.stop() }
+                recorder.release()
+            }
         }
-        if (wakeWordEngine == null) {
-            initWakeWordEngineFallback()
-            return
-        }
-        try {
-            wakeWordEngine?.start()
-            Log.i(TAG, "OpenWakeWord engine started/resumed")
-        } catch (e: Throwable) {
-            Log.w(TAG, "Wake engine start failed (stale OrtSession), re-initialising...", e)
-            runCatching { wakeWordEngine?.release() }
-            wakeWordEngine = null
-            handler.postDelayed({ initWakeWordEngineFallback() }, 300L)
-        }
+        return null
     }
 
     private fun pauseWakeEngine() {
-        try {
-            MicOwnershipManager.releaseOwnership(MicOwner.WAKE_WORD)
-            IshaDiagnostics.updateWake { it.copy(micOwned = false, inferenceRunning = false) }
-
-            // Stop HeyIshaDetector if running
-            stopHeyIshaDetector()
-
-            // Stop WakeWordEngine if running
-            detectionJob?.cancel()
-            detectionJob = null
-            val engine = wakeWordEngine
-            wakeWordEngine = null
-            if (engine != null) {
-                engine.stop()
-                serviceScope.launch {
-                    kotlinx.coroutines.delay(120L)
-                    runCatching { engine.release() }
-                }
-                Log.i(TAG, "OpenWakeWord engine stopped cleanly (mic closed)")
-            }
-        } catch (e: Throwable) {
-            Log.e(TAG, "Error pausing wake engine", e)
-        }
+        captureGeneration++
+        handler.removeCallbacks(retryWake)
+        detectionJob?.cancel()
     }
 
     private fun stopListening() {
         isRunning = false
-        MicOwnershipManager.releaseOwnership(MicOwner.WAKE_WORD)
-        IshaDiagnostics.updateWake { it.copy(serviceRunning = false, micOwned = false, inferenceRunning = false) }
-        stopHeyIshaDetector()
+        pauseWakeEngine()
         stopShakeSensor()
-        detectionJob?.cancel()
-        detectionJob = null
-        try {
-            wakeWordEngine?.stop()
-            wakeWordEngine?.release()
-            Log.i(TAG, "OpenWakeWord engine released")
-        } catch (e: Throwable) {
-            Log.e(TAG, "Error releasing OpenWakeWord engine", e)
-        }
-        wakeWordEngine = null
+        IshaDiagnostics.updateWake { it.copy(serviceRunning = false) }
     }
 
     // ── Gemini-Style Assistant Wake Trigger ────────────────────────────────────
