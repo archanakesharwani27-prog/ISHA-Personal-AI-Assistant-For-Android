@@ -13,6 +13,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.analytics.FirebaseAnalytics
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -122,6 +123,15 @@ object IshaAuthManager {
         return GoogleSignIn.getClient(context, gso)
     }
 
+    fun hasAuthenticatedCloudSession(uid: String = _sessionState.value.uid): Boolean {
+        if (uid.isBlank() || uid.startsWith("guest")) return false
+        return try {
+            FirebaseAuth.getInstance().currentUser?.uid == uid
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
      * Authenticate via Official Google Account with Cloud Firestore user logging.
      */
@@ -130,6 +140,7 @@ object IshaAuthManager {
         email: String,
         displayName: String? = null,
         photoUrl: String? = null,
+        idToken: String? = null,
         onResult: ((Result<UserProfile>) -> Unit)? = null
     ) {
         init(context)
@@ -140,7 +151,30 @@ object IshaAuthManager {
                 .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
             else -> "Boss"
         }
-        val uid = "google_" + hashPassword(cleanEmail).take(16)
+        val localUid = "google_" + hashPassword(cleanEmail).take(16)
+
+        if (!idToken.isNullOrBlank()) {
+            try {
+                val auth = FirebaseAuth.getInstance()
+                val credential = GoogleAuthProvider.getCredential(idToken, null)
+                auth.signInWithCredential(credential).addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        val fbUid = auth.currentUser?.uid ?: localUid
+                        saveSession(context, resolvedName, cleanEmail, "GOOGLE", photoUrl, fbUid)
+                        recordUserInFirestore(fbUid, resolvedName, cleanEmail, "GOOGLE", photoUrl)
+                        logAnalyticsEvent(context, FirebaseAnalytics.Event.LOGIN, "google", fbUid)
+                        onResult?.invoke(Result.success(_sessionState.value))
+                    } else {
+                        Log.w(TAG, "Firebase Google credential sign-in failed (${task.exception?.message}), using local session")
+                        saveSession(context, resolvedName, cleanEmail, "GOOGLE", photoUrl, localUid)
+                        onResult?.invoke(Result.success(_sessionState.value))
+                    }
+                }
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Firebase Google credential error: ${e.message}")
+            }
+        }
 
         saveSession(
             context = context,
@@ -148,19 +182,9 @@ object IshaAuthManager {
             email = cleanEmail,
             provider = "GOOGLE",
             photoUrl = photoUrl,
-            uid = uid
+            uid = localUid
         )
-
-        // Cloud Firestore telemetry & active user logging
-        recordUserInFirestore(
-            uid = uid,
-            name = resolvedName,
-            email = cleanEmail,
-            provider = "GOOGLE",
-            photoUrl = photoUrl
-        )
-
-        logAnalyticsEvent(context, FirebaseAnalytics.Event.LOGIN, "google", uid)
+        logAnalyticsEvent(context, FirebaseAnalytics.Event.LOGIN, "google", localUid)
         onResult?.invoke(Result.success(_sessionState.value))
     }
 
@@ -459,6 +483,7 @@ object IshaAuthManager {
         photoUrl: String? = null,
         isNewUser: Boolean = false
     ) {
+        if (!hasAuthenticatedCloudSession(uid)) return
         try {
             val firestore = FirebaseFirestore.getInstance()
             val deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}"
@@ -501,7 +526,7 @@ object IshaAuthManager {
      * Updates real-time user online presence in Cloud Firestore.
      */
     fun syncPresenceToCloud(uid: String, isOnline: Boolean) {
-        if (uid.isBlank()) return
+        if (!hasAuthenticatedCloudSession(uid)) return
         try {
             val firestore = FirebaseFirestore.getInstance()
             val updates = hashMapOf<String, Any>(

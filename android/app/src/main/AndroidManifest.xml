@@ -32,6 +32,7 @@
     <!-- Full-screen intent & wake lock for background assistant activation -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
@@ -106,6 +107,7 @@
 
     <!-- ── Required to query other apps' launch intents on Android 11+ ─────── -->
     <queries>
+        <package android:name="com.truecaller" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
         </intent>
@@ -157,7 +159,7 @@
 
     <application
         android:name=".IshaApplication"
-        android:label="@string/app_name"
+        android:label="${ishaAppLabel}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:usesCleartextTraffic="false"
@@ -165,6 +167,9 @@
         android:fullBackupContent="false">
 
         <!-- ── Main Activity ─────────────────────────────────────────────── -->
+        <receiver android:name=".autonomy.LocalReminderReceiver" android:exported="false" />
+        <receiver android:name=".autonomy.ScheduledActionReceiver" android:exported="false" />
+
         <activity
             android:name=".sync.IshaPairedUnlockActivity"
             android:exported="false"
@@ -296,6 +301,7 @@
         </service>
         <service
             android:name=".AuraNotificationListenerService"
+            android:enabled="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
             android:exported="false">
             <intent-filter>

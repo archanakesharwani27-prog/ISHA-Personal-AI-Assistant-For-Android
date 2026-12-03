@@ -351,6 +351,39 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
         } catch (_: Exception) { pkg }
 
+        // Keep notification cache populated for on-device caller / OTP / message queries
+        if (postedNotificationCache.size > 120) postedNotificationCache.clear()
+        postedNotificationCache[sbn.key ?: "${pkg}_${sbn.id}"] = mapOf(
+            "package" to pkg,
+            "appName" to appName,
+            "title" to title,
+            "text" to text,
+            "subText" to (extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() ?: ""),
+            "timestamp" to sbn.postTime
+        )
+
+        val callerBannerSource = when (pkg) {
+            "com.truecaller" -> "Truecaller Banner"
+            "com.google.android.dialer", "com.samsung.android.incallui", "com.android.incallui", "com.android.dialer" -> "Dialer Banner"
+            else -> null
+        }
+        if (callerBannerSource != null && IshaCallAnnouncerManager.isRinging) {
+            val activeNum = IshaCallAnnouncerManager.currentCallerNumber
+            val numberMatch = Regex("""\+?[0-9][0-9 ()-]{8,15}""").find("$title $text")?.value
+            val bannerName = when {
+                com.aura.assistant.ai.IshaCallerVault.isValidCallerName(title) -> title
+                else -> text.substringBefore("•").substringBefore("\n").trim()
+                    .takeIf(com.aura.assistant.ai.IshaCallerVault::isValidCallerName)
+            }
+            val effectiveHint = numberMatch ?: activeNum
+            if (!bannerName.isNullOrBlank()) {
+                IshaCallAnnouncerManager.onLiveCallerBannerUpdated(
+                    applicationContext, bannerName, effectiveHint, callerBannerSource
+                )
+            }
+            if (pkg == "com.truecaller") return
+        }
+
         // ── Check if this is an incoming VoIP Call (WhatsApp, Meet, Telegram) ──
         val isCallCategory = sbn.notification?.category == Notification.CATEGORY_CALL
         val lowerText = "$title $text".lowercase()
@@ -363,7 +396,9 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             ((pkg in PERSONAL_PACKAGES || pkg.contains("tachyon") || pkg.contains("meet") || pkg.contains("zoom")) &&
              (lowerText.contains("incoming") || lowerText.contains("calling") || lowerText.contains("voice call") || lowerText.contains("video call")))
 
-        if (isVoipIncoming && (hasCallActions || isCallCategory)) {
+        val dialer = getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+        val isCellularOverlayApp = pkg == dialer || callerBannerSource != null
+        if (!isCellularOverlayApp && isVoipIncoming && (hasCallActions || isCallCategory)) {
             activeCallPackage = pkg
             activeCallTitle = title
             for (action in actions ?: emptyArray()) {
@@ -381,8 +416,7 @@ open class IshaNotificationListenerService : NotificationListenerService() {
 
             val callBroadcast = Intent(ACTION_CALL_EVENT).apply {
                 `package` = applicationContext.packageName
-                putExtra("state", "ringing")
-                putExtra("callerName", title.ifBlank { appName })
+               putExtra("callerName", title.ifBlank { appName })
                 putExtra("number", "")
                 putExtra("type", "voip")
                 putExtra("appName", appName)
@@ -392,20 +426,6 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             // Immediately trigger IshaCallAnnouncerManager directly for instant pre-ringing announcement & voice mic
             IshaCallAnnouncerManager.onCallRinging(applicationContext, title.ifBlank { appName }, "")
             return
-        }
-
-        // Truecaller app notification intercept: if Truecaller identifies an incoming caller, cache it for announcement
-        if (pkg.contains("truecaller", ignoreCase = true)) {
-            val tcName = title.takeIf { it.isNotBlank() && !it.contains("Truecaller", ignoreCase = true) }
-                ?: text.takeIf { it.isNotBlank() && !it.contains("Truecaller", ignoreCase = true) }
-            val numMatch = Regex("""(?:\+?91)?[6-9]\d{9}""").find("$title $text")?.value
-            if (tcName != null && numMatch != null) {
-                com.aura.assistant.ai.IshaCallerLookupEngine.cacheIdentifiedName(
-                    rawNumber = numMatch,
-                    name = tcName,
-                    isSpam = "$title $text".contains("spam", ignoreCase = true)
-                )
-            }
         }
 
         val priority = classifyPriority(pkg, title, text)

@@ -4,15 +4,20 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.AudioManager
-import android.net.Uri
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import androidx.core.app.NotificationCompat
 import android.os.*
-import android.provider.ContactsContract
+import kotlinx.coroutines.Job
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -20,13 +25,16 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.telecom.TelecomManager
+import android.text.TextUtils
 import android.util.Log
 import android.view.*
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import com.aura.assistant.ai.IndiaTelecomDirectory
 import com.aura.assistant.ai.IshaCallerLookupEngine
+import com.aura.assistant.ai.IshaCallerVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,131 +80,14 @@ object IshaCallAnnouncerManager {
     private var windowManager: WindowManager? = null
     private var floatingCallView: View? = null
 
-    private var lastAnnouncedCallTime = 0L
+    private var callGeneration = 0L
+    private var lookupJob: Job? = null
+    private var fallbackAnnounceRunnable: Runnable? = null
+    private var currentAnnouncement: CallerAnnouncement? = null
+    private const val CALLER_NOTICE = 47321
     @Volatile private var voiceRetryCount = 0
 
-    // Ringtone Silencing / Muting state (Truecaller-style pre-ringing announcement)
-    @Volatile private var isRingerMutedByUs = false
-    @Volatile private var savedRingVolume = -1
     @Volatile private var isSpeakingAnnouncement = false
-    private val ringtoneRestoreLock = Any()
-
-    // 0ms contact name cache
-    private val contactNameCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Boolean>>()
-
-    /**
-     * Resolves contact name with multi-tier fallbacks:
-     * 1. Check in-memory contactNameCache (0ms).
-     * 2. Check if callerName is already an alphabetic contact name (e.g. "Mom", "Rahul", "Umesh").
-     * 3. Query ISHA persistent Contact Memory (with old number recognition).
-     * 4. Query ContactsContract.PhoneLookup with normalized number.
-     * 5. Query ContactsContract.CommonDataKinds.Phone with last 10 digits.
-     * 6. Fallback to "Unknown Caller" — NEVER returns raw digits as a name!
-     */
-    fun resolveContactName(context: Context, rawNumber: String, rawCallerName: String = ""): Pair<String, Boolean> {
-        val cleanNumber = rawNumber.trim()
-        val cleanCallerName = rawCallerName.trim()
-
-        val isNameActuallyNumber = cleanCallerName.isBlank() ||
-                cleanCallerName.equals("Unknown Caller", ignoreCase = true) ||
-                cleanCallerName.matches(Regex("[+0-9\\s\\-\\(\\)]{4,}"))
-
-        if (!isNameActuallyNumber) {
-            return Pair(cleanCallerName, false)
-        }
-
-        val candidate = when {
-            cleanNumber.isNotBlank() -> cleanNumber
-            cleanCallerName.matches(Regex("[+0-9\\s\\-\\(\\)]{4,}")) -> cleanCallerName
-            else -> ""
-        }
-
-        if (candidate.isBlank()) return Pair("Unknown Caller", false)
-
-        contactNameCache[candidate]?.let { return it }
-
-        // 1. ISHA Contact Memory
-        val memoryMatch = com.aura.assistant.ai.IshaContactMemoryManager.resolveIncomingNumber(context, candidate)
-        if (memoryMatch != null) {
-            val res = Pair(memoryMatch.name, memoryMatch.isOldNumber)
-            contactNameCache[candidate] = res
-            return res
-        }
-
-        val digitsOnly = candidate.replace(Regex("[^0-9+]"), "")
-
-        // 2. Query ContactsContract.PhoneLookup
-        try {
-            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(digitsOnly))
-            context.contentResolver.query(
-                uri,
-                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
-                null, null, null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
-                    if (idx >= 0) {
-                        val name = cursor.getString(idx)
-                        if (!name.isNullOrBlank()) {
-                            val res = Pair(name, false)
-                            contactNameCache[candidate] = res
-                            return res
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "PhoneLookup failed: ${e.message}")
-        }
-
-        // 3. Fallback: Query CommonDataKinds.Phone with last 10 digits
-        val last10 = digitsOnly.takeLast(10)
-        if (last10.length >= 7) {
-            try {
-                context.contentResolver.query(
-                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                    arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME),
-                    "${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?",
-                    arrayOf("%$last10"),
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            val name = cursor.getString(idx)
-                            if (!name.isNullOrBlank()) {
-                                val res = Pair(name, false)
-                                contactNameCache[candidate] = res
-                                return res
-                            }
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "CommonDataKinds.Phone failed: ${e.message}")
-            }
-        }
-
-        // 4. Check IshaCallerLookupEngine cached profile (e.g. from prior lookup or TRAI 140/160 series)
-        IshaCallerLookupEngine.getCached(candidate)?.let { lookup ->
-            val tag = when {
-                lookup.isSpam -> "Spam (${lookup.spamCategory ?: "Telemarketer"})"
-                !lookup.displayName.isNullOrBlank() -> lookup.displayName
-                !lookup.businessName.isNullOrBlank() -> lookup.businessName
-                else -> null
-            }
-            if (tag != null) {
-                val res = Pair(tag, false)
-                contactNameCache[candidate] = res
-                return res
-            }
-        }
-
-        // 5. Truly unknown number (never return raw digits)
-        val unknown = Pair("Unknown Caller", false)
-        contactNameCache[candidate] = unknown
-        return unknown
-    }
 
     fun init(context: Context) {
         if (nativeTts == null) {
@@ -219,116 +110,368 @@ object IshaCallAnnouncerManager {
     }
 
     /**
-     * Temporarily mutes the cellular ringtone before ISHA announces caller details.
-     * Prevents ringtone audio from blaring over or drowning out caller announcement.
-     */
-    private fun muteRingtoneTemporarily(context: Context) {
-        synchronized(ringtoneRestoreLock) {
-            if (isRingerMutedByUs) return
-            try {
-                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_RING)
-                if (currentVol > 0) {
-                    savedRingVolume = currentVol
-                }
-                Log.i(TAG, "🔇 Muting STREAM_RING (saved volume=$savedRingVolume) before announcement...")
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0)
-                } else {
-                    audioManager.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
-                }
-                isRingerMutedByUs = true
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to mute STREAM_RING: ${e.message}")
-                try {
-                    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                    audioManager?.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
-                    isRingerMutedByUs = true
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    /**
-     * Restores ringtone volume immediately once announcement completes or call state changes.
-     */
-    fun restoreRingtone(context: Context) {
-        synchronized(ringtoneRestoreLock) {
-            if (!isRingerMutedByUs) return
-            try {
-                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-                Log.i(TAG, "🔊 Restoring STREAM_RING volume to $savedRingVolume...")
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    audioManager.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0)
-                }
-                if (savedRingVolume > 0) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_RING, savedRingVolume, 0)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to restore STREAM_RING: ${e.message}")
-            } finally {
-                isRingerMutedByUs = false
-                savedRingVolume = -1
-            }
-        }
-    }
-
-    /**
      * Triggered when an incoming cellular or VoIP call starts ringing.
      */
     fun onCallRinging(context: Context, callerName: String, number: String) {
-        val (resolvedName, isOldNumber) = resolveContactName(context, number, callerName)
-        val now = System.currentTimeMillis()
-
-        // Deduplicate duplicate triggers within 3.5s unless upgrading from "Unknown Caller" to real name
-        if (isRinging && now - lastAnnouncedCallTime < 3500L && (resolvedName == currentCallerName || resolvedName == "Unknown Caller")) {
-            Log.d(TAG, "Skipping duplicate ringing event for $resolvedName")
+        val normalized = IshaCallerLookupEngine.normalize(number)
+        val callNumber = normalized ?: number.trim()
+        val suppliedName = callerName.takeIf { it.isNotBlank() && IshaCallerVault.isValidCallerName(it) }
+        if (isRinging && (callNumber == currentCallerNumber || callNumber.isBlank())) {
+            // If ringing is already active and new callerName arrived (e.g. from SCREENED/Notification), update live
+            if (suppliedName != null) {
+                onLiveCallerBannerUpdated(context, suppliedName, currentCallerNumber.ifBlank { callNumber }, "Live Caller ID")
+            }
             return
         }
-
-        // Check user setting toggle
         val isEnabled = com.aura.assistant.ui.components.IshaSettingsManager.isCallAnnouncementEnabled(context)
         if (!isEnabled) {
             Log.i(TAG, "Call announcement disabled in settings — skipping.")
             return
         }
 
+        if (isRinging) onCallEnded(context)
+        val generation = ++callGeneration
         voiceRetryCount = 0
-        lastAnnouncedCallTime = now
         isRinging = true
-        currentCallerName = resolvedName
-        currentCallerNumber = number.trim()
-
-        Log.i(TAG, "Incoming call ringing from: '$resolvedName' ($number) [OldNumber=$isOldNumber]")
-
-        // 1. Start Hand Wave & Proximity Gesture Listener
+        currentCallerNumber = callNumber
+        currentCallerName = suppliedName ?: "Unknown Caller"
+        Log.i(TAG, "onCallRinging: number=$callNumber suppliedName=$suppliedName")
         startProximityHandSensor(context)
 
-        // 2. Announce Caller Name via TTS (pre-ringing) and activate Mic strictly after announcement
-        announceCallerWithPrompt(context, resolvedName, isOldNumber)
+        val quickDoT = normalized?.let { IndiaTelecomDirectory.lookup(it) }
+        val announcement = CallerAnnouncement(callNumber)
+        currentAnnouncement = announcement
+        val app = context.applicationContext
 
-        // 3. If unknown caller, asynchronously analyze spam/business in background for instant profile resolution
-        if (resolvedName == "Unknown Caller" && currentCallerNumber.isNotBlank()) {
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    val identity = IshaCallerLookupEngine.identifyCaller(context, currentCallerNumber)
-                    val discoveredTag = when {
-                        identity.isSpam -> "Spam (${identity.spamCategory ?: "Telemarketer"})"
-                        !identity.displayName.isNullOrBlank() -> identity.displayName
-                        !identity.businessName.isNullOrBlank() -> identity.businessName
-                        else -> null
-                    }
-                    if (discoveredTag != null) {
-                        contactNameCache[currentCallerNumber] = Pair(discoveredTag, false)
-                        Log.i(TAG, "Caller identification upgraded: $discoveredTag for $currentCallerNumber")
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Background caller lookup error: ${e.message}")
-                }
+        fun announce(
+            name: String?,
+            operator: String? = quickDoT?.allottedOperator,
+            circle: String? = quickDoT?.registeredCircle,
+            spamReported: Boolean = false
+        ) {
+            if (generation != callGeneration || !isRinging) return
+            fallbackAnnounceRunnable?.let { mainHandler.removeCallbacks(it) }
+            fallbackAnnounceRunnable = null
+            announcement.speech(name, operator, circle, spamReported)?.let {
+                announceCallerWithPrompt(app, it)
             }
         }
+
+        if (suppliedName != null) {
+            showCallerInfo(
+                app,
+                IshaCallerLookupEngine.CallerIdentityResult(
+                    number = callNumber.ifBlank { suppliedName },
+                    source = "Live Caller ID",
+                    name = suppliedName,
+                    currentOperator = null,
+                    telecomCircle = quickDoT?.registeredCircle,
+                    allottedOperator = quickDoT?.allottedOperator,
+                    isTelemarketer = quickDoT?.isTelemarketer == true,
+                    status = "found"
+                )
+            )
+            announce(suppliedName, quickDoT?.allottedOperator, quickDoT?.registeredCircle, false)
+            return
+        }
+
+        if (normalized == null) {
+            if (callNumber.isNotBlank()) announce(null, null, null, false)
+            return
+        }
+
+        // Render immediate preliminary Truecaller-style HUD with offline DoT Telecom Company & SIM Circle
+        showCallerInfo(
+            app,
+            IshaCallerLookupEngine.CallerIdentityResult(
+                number = normalized,
+                source = "Identifying caller...",
+                name = null,
+                allottedOperator = quickDoT?.allottedOperator,
+                telecomCircle = quickDoT?.registeredCircle,
+                isTelemarketer = quickDoT?.isTelemarketer == true,
+                status = "searching"
+            )
+        )
+
+        val fallback = Runnable {
+            announce(null, quickDoT?.allottedOperator, quickDoT?.registeredCircle, false)
+        }
+        fallbackAnnounceRunnable = fallback
+        mainHandler.postDelayed(fallback, 2500L)
+
+        lookupJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            val identity = try {
+                IshaCallerLookupEngine.identifyCaller(app, normalized, manualLookup = false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (generation != callGeneration || !isRinging) return@launch
+            val resolved = identity ?: IshaCallerLookupEngine.CallerIdentityResult(
+                number = normalized,
+                source = if (quickDoT?.allottedOperator != null) "DoT Series" else "Directory",
+                allottedOperator = quickDoT?.allottedOperator,
+                telecomCircle = quickDoT?.registeredCircle,
+                isTelemarketer = quickDoT?.isTelemarketer == true
+            )
+            if (resolved.name == null && currentCallerName != "Unknown Caller") return@launch
+            resolved.name?.let { currentCallerName = it }
+            showCallerInfo(app, resolved)
+            if (resolved.name != null || resolved.spamReported == true) announce(
+                resolved.name,
+                resolved.currentOperator ?: resolved.allottedOperator ?: resolved.reportedCarrier,
+                resolved.telecomCircle,
+                resolved.spamReported == true
+            )
+        }
+    }
+
+    /**
+     * Called asynchronously when Accessibility / Notification Listener captures a real name
+     * from carrier CNAP, Google Dialer, or Truecaller popup while ringing is still active.
+     */
+    fun onLiveCallerBannerUpdated(
+        context: Context,
+        callerName: String,
+        numberHint: String = "",
+        source: String = "Live Screen"
+    ) {
+        val cleanName = callerName.trim()
+        if (!isRinging || !IshaCallerVault.isValidCallerName(cleanName)) return
+        val app = context.applicationContext
+        val generation = callGeneration
+        val effectiveNum = IshaCallerLookupEngine.normalize(numberHint) ?: numberHint.trim()
+        mainHandler.post {
+            if (generation != callGeneration || !isRinging) return@post
+            val activeNum = currentCallerNumber
+            if (activeNum.isNotBlank() && effectiveNum.isNotBlank() && effectiveNum != activeNum) return@post
+            val resolvedNum = activeNum.ifBlank { effectiveNum }
+            if (resolvedNum.isNotBlank()) {
+                IshaCallerVault.recordPassiveClue(app, resolvedNum, cleanName, source)
+            }
+            val prefixInfo = IshaCallerLookupEngine.normalize(resolvedNum)?.let { IndiaTelecomDirectory.lookup(it) }
+            currentCallerName = cleanName
+            showCallerInfo(
+                app,
+                IshaCallerLookupEngine.CallerIdentityResult(
+                    number = resolvedNum.ifBlank { cleanName },
+                    source = source,
+                    name = cleanName,
+                    allottedOperator = prefixInfo?.allottedOperator,
+                    telecomCircle = prefixInfo?.registeredCircle,
+                    isTelemarketer = prefixInfo?.isTelemarketer == true,
+                    status = "found"
+                )
+            )
+            fallbackAnnounceRunnable?.let { mainHandler.removeCallbacks(it) }
+            fallbackAnnounceRunnable = null
+            currentAnnouncement?.speech(
+                cleanName,
+                prefixInfo?.allottedOperator,
+                prefixInfo?.registeredCircle,
+                false
+            )?.let { announceCallerWithPrompt(app, it) }
+        }
+    }
+
+    private fun showCallerInfo(context: Context, identity: IshaCallerLookupEngine.CallerIdentityResult) {
+        val app = context.applicationContext
+        if (!com.aura.assistant.ui.components.IshaSettingsManager.isFloatingCallerHudEnabled(app)) {
+            dismissFloatingCallHud()
+            app.getSystemService(NotificationManager::class.java)?.cancel(CALLER_NOTICE)
+            return
+        }
+        val displayName = identity.name
+            ?: when {
+                identity.spamReported == true -> "Spam / Scam Alert"
+                identity.isTelemarketer -> "Telemarketer / Service Call"
+                identity.status == "searching" -> "Identifying Caller..."
+                else -> "Unknown Caller"
+            }
+
+        val operatorLine = when {
+            !identity.currentOperator.isNullOrBlank() -> "SIM: ${identity.currentOperator}"
+            !identity.allottedOperator.isNullOrBlank() -> "Telecom: ${identity.allottedOperator} (MNP varies)"
+            !identity.reportedCarrier.isNullOrBlank() -> "SIM: ${identity.reportedCarrier}"
+            else -> null
+        }
+        val circleLine = identity.telecomCircle?.takeIf { it.isNotBlank() }?.let { "Circle: $it" }
+        val telecomSummary = listOfNotNull(operatorLine, circleLine).joinToString("  •  ")
+
+        if (Settings.canDrawOverlays(app)) {
+            val generation = callGeneration
+            mainHandler.post {
+                if (generation != callGeneration || !isRinging) return@post
+                val windows = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                floatingCallView?.let { old -> runCatching { windows.removeView(old) } }
+                floatingCallView = null
+
+                val dp = { v: Int -> (v * app.resources.displayMetrics.density).toInt() }
+                val accentColor = when {
+                    identity.spamReported == true || identity.isTelemarketer -> Color.parseColor("#EF4444")
+                    identity.name != null -> Color.parseColor("#3B82F6")
+                    else -> Color.parseColor("#F59E0B")
+                }
+
+                val card = LinearLayout(app).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#FA0B1222"))
+                        cornerRadius = dp(18).toFloat()
+                        setStroke(dp(2), accentColor)
+                    }
+                    elevation = dp(10).toFloat()
+                }
+
+                // Header bar: "ISHA CALLER ID  |  Source  |  Close"
+                val headerRow = LinearLayout(app).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                val badgeView = TextView(app).apply {
+                    text = "ISHA CALLER ID  •  ${identity.source.uppercase()}"
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(accentColor)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val closeBtn = TextView(app).apply {
+                    text = "✕"
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    setPadding(dp(8), dp(2), dp(4), dp(2))
+                    setOnClickListener { dismissFloatingCallHud() }
+                }
+                headerRow.addView(badgeView)
+                headerRow.addView(closeBtn)
+                card.addView(headerRow)
+
+                // Owner Name / Status Title
+                val titleView = TextView(app).apply {
+                    text = displayName
+                    textSize = 19f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, dp(6), 0, dp(2))
+                }
+                card.addView(titleView)
+
+                // Phone Number
+                val numView = TextView(app).apply {
+                    text = identity.number
+                    textSize = 13.5f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                }
+                card.addView(numView)
+
+                // Operator & Circle Details
+                if (telecomSummary.isNotBlank()) {
+                    val netView = TextView(app).apply {
+                        text = telecomSummary
+                        textSize = 12f
+                        setTextColor(Color.parseColor("#93C5FD"))
+                        setPadding(0, dp(5), 0, 0)
+                    }
+                    card.addView(netView)
+                }
+
+                // Answer / Decline Controls
+                val actionsRow = LinearLayout(app).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(10), 0, 0)
+                }
+                val answerBtn = Button(app).apply {
+                    text = "Answer"
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                    isAllCaps = false
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#16A34A"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                    setOnClickListener {
+                        dismissFloatingCallHud()
+                        answerCall(app)
+                    }
+                }
+                val declineBtn = Button(app).apply {
+                    text = "Decline"
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                    isAllCaps = false
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#DC2626"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+                    setOnClickListener {
+                        dismissFloatingCallHud()
+                        declineCall(app)
+                    }
+                }
+                actionsRow.addView(answerBtn)
+                actionsRow.addView(declineBtn)
+                card.addView(actionsRow)
+
+                val cardWidth = (app.resources.displayMetrics.widthPixels * 0.92f).toInt()
+                val params = WindowManager.LayoutParams(
+                    cardWidth,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = dp(42)
+                }
+                try {
+                    windows.addView(card, params)
+                    windowManager = windows
+                    floatingCallView = card
+                } catch (_: WindowManager.BadTokenException) {
+                    postCallerNotification(app, displayName, identity.number, telecomSummary, identity.source)
+                } catch (_: SecurityException) {
+                    postCallerNotification(app, displayName, identity.number, telecomSummary, identity.source)
+                }
+            }
+            return
+        }
+        postCallerNotification(app, displayName, identity.number, telecomSummary, identity.source)
+    }
+
+    private fun postCallerNotification(
+        context: Context,
+        displayName: String,
+        number: String,
+        telecomSummary: String,
+        source: String
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (!manager.areNotificationsEnabled()) return
+        val channel = "isha_caller_identity"
+        manager.createNotificationChannel(NotificationChannel(channel, "Caller identity", NotificationManager.IMPORTANCE_LOW))
+        val subLine = listOf(number, telecomSummary, source).filter { it.isNotBlank() }.joinToString(" · ")
+        val notice = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.sym_call_incoming)
+            .setContentTitle(displayName)
+            .setContentText(subLine)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .build()
+        manager.notify(CALLER_NOTICE, notice)
     }
 
     /**
@@ -336,13 +479,19 @@ object IshaCallAnnouncerManager {
      */
     fun onCallEnded(context: Context) {
         Log.i(TAG, "Call ended or answered — cleaning up announcer and sensors")
+        callGeneration++
+        lookupJob?.cancel()
+        lookupJob = null
+        fallbackAnnounceRunnable?.let { mainHandler.removeCallbacks(it) }
+        fallbackAnnounceRunnable = null
+        currentAnnouncement = null
+        context.getSystemService(NotificationManager::class.java)?.cancel(CALLER_NOTICE)
         isRinging = false
         currentCallerName = ""
         currentCallerNumber = ""
         voiceRetryCount = 0
         isSpeakingAnnouncement = false
 
-        restoreRingtone(context)
         stopProximityHandSensor(context)
         stopVoiceResponseListener()
         dismissFloatingCallHud()
@@ -352,69 +501,35 @@ object IshaCallAnnouncerManager {
     }
 
     // ── 1. Caller Announcement with Voice Prompt (Truecaller Style) ────────────
-    private fun announceCallerWithPrompt(context: Context, resolvedName: String, isOldNumber: Boolean = false) {
-        // 1. Immediately mute ringtone so ringtone does NOT blare over or before TTS
-        muteRingtoneTemporarily(context)
-
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val ringMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-        if (ringMode == AudioManager.RINGER_MODE_SILENT) {
-            // In silent mode, start mic listener immediately without loud TTS
+    private fun announceCallerWithPrompt(context: Context, speechText: String) {
+        val generation = callGeneration
+        val announcementId = "$UTTERANCE_CALL_ANNOUNCE-$generation"
+        val audio = context.getSystemService(AudioManager::class.java)
+        val ringerMode = audio?.ringerMode
+        Log.i(TAG, "announceCallerWithPrompt: ringerMode=$ringerMode text='$speechText'")
+        if (ringerMode != AudioManager.RINGER_MODE_NORMAL) {
             startVoiceResponseListener(context)
             return
         }
 
-        val speechText = when {
-            isOldNumber -> {
-                "$resolvedName, purana number."
-            }
-            resolvedName.startsWith("Spam", ignoreCase = true) || resolvedName.contains("Telemarket", ignoreCase = true) -> {
-                val carrier = IshaCallerLookupEngine.inferCarrierAndCircle(currentCallerNumber)
-                if (carrier.isNotBlank() && !carrier.contains("National", ignoreCase = true)) {
-                    "Suspected $resolvedName, SIM $carrier se."
-                } else {
-                    "Suspected $resolvedName."
-                }
-            }
-            resolvedName.isNotBlank() && resolvedName != "Unknown Caller" -> {
-                val carrier = IshaCallerLookupEngine.inferCarrierAndCircle(currentCallerNumber)
-                if (carrier.isNotBlank() && !carrier.contains("National", ignoreCase = true) && currentCallerNumber.isNotBlank()) {
-                    "$resolvedName, SIM $carrier se."
-                } else {
-                    resolvedName
-                }
-            }
-            else -> {
-                val instantProfile = IshaCallerLookupEngine.getInstantProfile(currentCallerNumber)
-                val carrierInfo = instantProfile?.operatorAndCircle
-                if (carrierInfo != null && !carrierInfo.contains("National", ignoreCase = true)) {
-                    "Unknown call, SIM $carrierInfo se."
-                } else {
-                    "Unknown call."
-                }
-            }
-        }
-
         if (nativeTts == null) init(context)
 
-        // Play on STREAM_ALARM so announcement is loud and clear even with STREAM_RING muted!
+        // Follow the call volume for caller announcements.
         val params = Bundle().apply {
-            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_ALARM)
+            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_RING)
         }
 
         isSpeakingAnnouncement = true
 
         fun finishAnnouncementAndStartListening() {
-            if (!isSpeakingAnnouncement) return
+            if (generation != callGeneration || !isSpeakingAnnouncement) return
             isSpeakingAnnouncement = false
             Log.i(TAG, "TTS announcement finished. Restoring ringtone and activating voice mic...")
 
-            // 1. Unmute/restore ringtone now so phone rings
-            restoreRingtone(context)
-
+    
             // 2. Wait 250ms for audio echo/buffer to clear, then activate mic for voice commands
             mainHandler.postDelayed({
-                if (isRinging && !isListeningVoiceResponse) {
+                if (generation == callGeneration && isRinging && !isListeningVoiceResponse) {
                     startVoiceResponseListener(context)
                 }
             }, 250L)
@@ -427,7 +542,7 @@ object IshaCallAnnouncerManager {
                         Log.d(TAG, "TTS announcement started: '$speechText'")
                     }
                     override fun onDone(utteranceId: String?) {
-                        if (utteranceId == UTTERANCE_CALL_ANNOUNCE && isRinging) {
+                        if (utteranceId == announcementId && isRinging) {
                             mainHandler.post {
                                 finishAnnouncementAndStartListening()
                             }
@@ -436,18 +551,18 @@ object IshaCallAnnouncerManager {
                     @Deprecated("Deprecated in Java", ReplaceWith("onError(utteranceId, errorCode)"))
                     @Suppress("DEPRECATION")
                     override fun onError(utteranceId: String?) {
-                        if (utteranceId == UTTERANCE_CALL_ANNOUNCE && isRinging) {
+                        if (utteranceId == announcementId && isRinging) {
                             mainHandler.post { finishAnnouncementAndStartListening() }
                         }
                     }
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        if (utteranceId == UTTERANCE_CALL_ANNOUNCE && isRinging) {
+                        if (utteranceId == announcementId && isRinging) {
                             mainHandler.post { finishAnnouncementAndStartListening() }
                         }
                     }
                 })
 
-                val res = nativeTts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, UTTERANCE_CALL_ANNOUNCE)
+                val res = nativeTts?.speak(speechText, TextToSpeech.QUEUE_FLUSH, params, announcementId)
                 if (res != TextToSpeech.SUCCESS) {
                     Log.w(TAG, "nativeTts.speak returned $res, completing announcement immediately")
                     mainHandler.postDelayed({ finishAnnouncementAndStartListening() }, 300L)
@@ -461,7 +576,7 @@ object IshaCallAnnouncerManager {
         if (!isTtsReady) {
             init(context)
             mainHandler.postDelayed({
-                if (isRinging) {
+                if (generation == callGeneration && isRinging) {
                     if (isTtsReady) {
                         doSpeak()
                     } else {
@@ -478,10 +593,10 @@ object IshaCallAnnouncerManager {
         // Mic will NEVER open prematurely while TTS is speaking.
         mainHandler.postDelayed({
             if (isRinging && isSpeakingAnnouncement) {
-                Log.w(TAG, "Watchdog timer (4500ms) fired while waiting for TTS announcement")
+                Log.w(TAG, "Watchdog timer (12000ms) fired while waiting for TTS announcement")
                 finishAnnouncementAndStartListening()
             }
-        }, 4500L)
+        }, 12000L)
     }
 
     // ── 2. Hand Gesture Mechanism (Proximity Sensor) ──────────────────────────
@@ -673,14 +788,10 @@ object IshaCallAnnouncerManager {
 
 
     fun dismissFloatingCallHud() {
-        mainHandler.post {
-            try {
-                floatingCallView?.let { view ->
-                    windowManager?.removeView(view)
-                }
-                floatingCallView = null
-            } catch (_: Exception) {}
-        }
+        val view = floatingCallView ?: return
+        floatingCallView = null
+        val windows = windowManager
+        mainHandler.post { runCatching { windows?.removeView(view) } }
     }
 
     // ── 5. Bulletproof Call Action Implementations ────────────────────────────

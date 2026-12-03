@@ -263,12 +263,12 @@ fun IshaVoiceScreen(
                 val statusText = when {
                     isMuted -> "Microphone muted"
                     liveState == AuraLiveState.CONNECTING -> "Connecting to ISHA Live..."
-                    liveState == AuraLiveState.LISTENING -> "Listening..."
-                    liveState == AuraLiveState.THINKING -> "Thinking..."
+                    liveState == AuraLiveState.LISTENING -> "Sun rahi hai"
+                    liveState == AuraLiveState.THINKING -> "Kaam chal raha hai"
                     liveState == AuraLiveState.SPEAKING -> "Speaking..."
                     liveState == AuraLiveState.ERROR -> "Connection issue • Tap to reconnect"
                     liveState == AuraLiveState.IDLE -> "Ready • Tap to speak"
-                    else -> "Listening..."
+                    else -> "Sun rahi hai"
                 }
 
                 Text(

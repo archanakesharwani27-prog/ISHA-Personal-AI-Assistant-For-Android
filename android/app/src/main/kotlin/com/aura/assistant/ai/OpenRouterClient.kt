@@ -38,26 +38,39 @@ class OpenRouterClient(
         private const val TAG = "FastLlmClient"
         private const val GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
         private const val OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+        private const val NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
         private const val BILLING_COOLDOWN_MS = 10 * 60_000L
         private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
 
         private val GROQ_MODELS = listOf(
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-            "openai/gpt-oss-20b"
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b"
         )
 
         private val OPENROUTER_MODELS = listOf(
-            "meta-llama/llama-3.3-70b-instruct",
-            "meta-llama/llama-3.1-8b-instruct"
+            "nvidia/nemotron-3.5-lightning:free",
+            "google/gemma-4-31b-it:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "openrouter/free"
+        )
+
+        private val NVIDIA_MODELS = listOf(
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
         )
 
         @Volatile internal var groqCooldownUntilMs: Long = 0L
         @Volatile internal var openRouterCooldownUntilMs: Long = 0L
+        @Volatile internal var nvidiaCooldownUntilMs: Long = 0L
+        private val unavailableModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         internal fun resetCooldownsForTest() {
             groqCooldownUntilMs = 0L
             openRouterCooldownUntilMs = 0L
+            nvidiaCooldownUntilMs = 0L
+            unavailableModels.clear()
         }
     }
 
@@ -85,6 +98,9 @@ class OpenRouterClient(
         } else if (url == GROQ_URL) {
             groqCooldownUntilMs = now + cooldown
             Log.w(TAG, "Cooling down Groq for ${cooldown / 1000}s after HTTP $code")
+        } else if (url == NVIDIA_URL) {
+            nvidiaCooldownUntilMs = now + cooldown
+            Log.w(TAG, "Cooling down NVIDIA NIM for ${cooldown / 1000}s after HTTP $code")
         }
     }
 
@@ -151,6 +167,30 @@ class OpenRouterClient(
                     lastError = e
                     recordProviderFailure(OPENROUTER_URL, extractHttpCode(e))
                     Log.w(TAG, "OpenRouter streaming attempt failed (${e.message})...")
+                }
+            }
+        }
+
+        val nvidiaKey = com.aura.assistant.config.ApiKeyManager.getNvidiaKey(context)
+        if (nvidiaKey.isNotBlank()) {
+            anyKeyConfigured = true
+            if (now >= nvidiaCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-2 NVIDIA NIM streaming...")
+                    return@withContext executeChatStream(
+                        url = NVIDIA_URL,
+                        apiKey = nvidiaKey,
+                        models = NVIDIA_MODELS,
+                        extraHeaders = emptyMap(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        callback = callback
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(NVIDIA_URL, extractHttpCode(e))
+                    Log.w(TAG, "NVIDIA NIM streaming attempt failed (${e.message})...")
                 }
             }
         }
@@ -232,6 +272,32 @@ class OpenRouterClient(
             }
         }
 
+        val nvidiaKey = com.aura.assistant.config.ApiKeyManager.getNvidiaKey(context)
+        if (nvidiaKey.isNotBlank()) {
+            anyKeyConfigured = true
+            if (now >= nvidiaCooldownUntilMs) {
+                try {
+                    Log.i(TAG, "⚡ Attempting Tier-2 NVIDIA NIM with ${tools.size()} tools...")
+                    return@withContext executeChatWithTools(
+                        url = NVIDIA_URL,
+                        apiKey = nvidiaKey,
+                        models = NVIDIA_MODELS,
+                        extraHeaders = emptyMap(),
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        prompt = prompt,
+                        tools = tools,
+                        callback = callback,
+                        onExecuteTool = onExecuteTool
+                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    recordProviderFailure(NVIDIA_URL, extractHttpCode(e))
+                    Log.w(TAG, "NVIDIA NIM tools attempt failed (${e.message})...")
+                }
+            }
+        }
+
         if (!anyKeyConfigured) {
             throw IllegalStateException("Neither OpenRouter nor Groq API keys are available")
         }
@@ -250,25 +316,53 @@ class OpenRouterClient(
                 addProperty("content", systemPrompt)
             })
         }
-        val recentHistory = history.takeLast(6)
-        for (msg in recentHistory) {
+        val candidates = history.filter { it.text.isNotBlank() }
+        val recalledOlder = if (candidates.size > 8) candidates.dropLast(8).takeLast(5) else emptyList()
+        val recentTail = candidates.takeLast(8)
+
+        fun formatMsg(msg: ChatMessage): Pair<String, String> {
             val role = when (msg.role) {
                 MessageRole.USER -> "user"
                 MessageRole.ASSISTANT -> "assistant"
                 MessageRole.TOOL -> "assistant"
             }
-            if (msg.text.isNotBlank()) {
-                val formattedContent = if (msg.role == MessageRole.TOOL) {
-                    val toolTag = if (!msg.toolName.isNullOrBlank()) "[Tool Result: ${msg.toolName}] " else "[Tool Result] "
-                    "$toolTag${msg.text.take(400)}"
-                } else {
-                    msg.text.take(600)
-                }
-                messagesArray.add(JsonObject().apply {
-                    addProperty("role", role)
-                    addProperty("content", formattedContent)
-                })
+            val content = if (msg.role == MessageRole.TOOL) {
+                val toolTag = if (!msg.toolName.isNullOrBlank()) "[Tool Result: ${msg.toolName}] " else "[Tool Result] "
+                "$toolTag${msg.text.take(320)}"
+            } else {
+                msg.text.take(550)
             }
+            return role to content
+        }
+
+        val olderPacked = mutableListOf<Pair<String, String>>()
+        var olderBytes = 0
+        for (msg in recalledOlder) {
+            val pair = formatMsg(msg)
+            val cost = pair.second.toByteArray().size + 32
+            if (olderBytes + cost <= 1600) {
+                olderPacked.add(pair)
+                olderBytes += cost
+            }
+        }
+
+        val recentPacked = mutableListOf<Pair<String, String>>()
+        var recentBytes = 0
+        val recentBudget = 5200 - olderBytes
+        for (msg in recentTail.asReversed()) {
+            val pair = formatMsg(msg)
+            val cost = pair.second.toByteArray().size + 32
+            if (recentBytes + cost > recentBudget && recentPacked.isNotEmpty()) break
+            recentPacked.add(pair)
+            recentBytes += cost
+        }
+        recentPacked.reverse()
+
+        for ((role, content) in (olderPacked + recentPacked)) {
+            messagesArray.add(JsonObject().apply {
+                addProperty("role", role)
+                addProperty("content", content)
+            })
         }
         messagesArray.add(JsonObject().apply {
             addProperty("role", "user")
@@ -294,6 +388,9 @@ class OpenRouterClient(
         var lastException: Exception? = null
 
         for (model in models) {
+            if ("$url|$model" in unavailableModels) continue
+            var sideEffectExecuted = false
+            var lastToolSummary: String? = null
             try {
                 Log.i(TAG, "Requesting tool completion from model: $model at $url...")
                 val activeMessages = messagesArray.deepCopy()
@@ -313,7 +410,7 @@ class OpenRouterClient(
                         addProperty("tool_choice", "auto")
                         addProperty("stream", false)
                         addProperty("temperature", 0.3)
-                        addProperty("max_tokens", 1024)
+                        addProperty("max_tokens", 768)
                     }
 
                     val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -360,16 +457,26 @@ class OpenRouterClient(
                                 JsonParser.parseString(fn.get("arguments")?.asString ?: "{}").asJsonObject,
                                 call.get("id").asString)
                         }
-                        val results = LocalCommandPlan.run(steps) { command ->
+                        val results = com.aura.assistant.autonomy.LocalTasks.run(context, steps) { command ->
                             executedToolCount++
                             onExecuteTool(command.name, command.arguments)
                         }
                         for ((command, toolResult) in results) {
                             val toolName = command.name
                             val callId = command.id
+                            val st = toolResult.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase()
+                            if (st == "success" && (
+                                    toolName.startsWith("send_") || toolName.startsWith("schedule_") ||
+                                    toolName.startsWith("create_") || toolName.startsWith("delete_") ||
+                                    toolName in setOf("make_call", "write_local_file", "remember_fact", "forget_fact")
+                                )) {
+                                sideEffectExecuted = true
+                            }
                             if (toolName in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "get_screen_context", "read_notifications")) {
                                 needsFollowUpStep = true
                             }
+                            toolResult.get("message")?.takeIf { it.isJsonPrimitive }?.asString
+                                ?.takeIf { it.isNotBlank() }?.let { lastToolSummary = it }
 
                             val toolRespMsg = JsonObject().apply {
                                 addProperty("role", "tool")
@@ -385,15 +492,41 @@ class OpenRouterClient(
                             continue
                         }
 
-                        // Stream final completion for sweet spoken Hindi response
-                        return@withContext streamFinalCompletion(
-                            url = url,
-                            apiKey = apiKey,
-                            model = model,
-                            extraHeaders = extraHeaders,
-                            messages = activeMessages,
-                            callback = callback
-                        )
+                        val blockingPrompt = results.asSequence()
+                            .mapNotNull { (_, res) ->
+                                val st = res.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase()
+                                val msg = res.get("message")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                                if (st in setOf("needs_clarification", "needs_confirmation", "cancelled", "denied") && !msg.isNullOrBlank()) msg else null
+                            }
+                            .firstOrNull()
+                        if (blockingPrompt != null) {
+                            Log.i(TAG, "Returning authoritative tool clarification/guard directly without LLM rewrite.")
+                            callback.onToken(blockingPrompt)
+                            callback.onComplete(blockingPrompt)
+                            return@withContext blockingPrompt
+                        }
+
+                        // Stream final completion for sweet spoken Hindi response; fall back to direct tool summary if final stream hits rate/credit limits
+                        return@withContext try {
+                            streamFinalCompletion(
+                                url = url,
+                                apiKey = apiKey,
+                                model = model,
+                                extraHeaders = extraHeaders,
+                                messages = activeMessages,
+                                callback = callback
+                            )
+                        } catch (streamErr: Exception) {
+                            val fallbackText = lastToolSummary
+                            if (!fallbackText.isNullOrBlank()) {
+                                Log.w(TAG, "Final stream failed after tool execution (${streamErr.message}), returning verified tool summary directly.")
+                                callback.onToken(fallbackText)
+                                callback.onComplete(fallbackText)
+                                fallbackText
+                            } else {
+                                throw streamErr
+                            }
+                        }
                     } else {
                         // Model responded directly with conversation text (0 new tool calls this step)
                         val content = if (message.has("content") && !message.get("content").isJsonNull) {
@@ -430,9 +563,17 @@ class OpenRouterClient(
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Model $model tool execution error: ${e.message}")
+                if (sideEffectExecuted && !lastToolSummary.isNullOrBlank()) {
+                    Log.w(TAG, "Side-effecting tool already succeeded before model/provider failure; returning verified summary directly without replaying tool.")
+                    callback.onToken(lastToolSummary!!)
+                    callback.onComplete(lastToolSummary!!)
+                    return@withContext lastToolSummary!!
+                }
                 lastException = e
                 val code = extractHttpCode(e)
-                if (code == 401 || code == 402) {
+                if (code == 404 || code == 410) {
+                    unavailableModels.add("$url|$model")
+                } else if (code == 401 || (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))) {
                     break
                 }
             }
@@ -530,12 +671,13 @@ class OpenRouterClient(
         var lastException: Exception? = null
 
         for (model in models) {
+            if ("$url|$model" in unavailableModels) continue
             val root = JsonObject().apply {
                 addProperty("model", model)
                 add("messages", messagesArray)
                 addProperty("stream", true)
                 addProperty("temperature", 0.5)
-                addProperty("max_tokens", 2048)
+                addProperty("max_tokens", 1024)
             }
 
             val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -563,7 +705,9 @@ class OpenRouterClient(
                 Log.w(TAG, "Fast LLM model $model error: ${e.message}")
                 lastException = e
                 val code = extractHttpCode(e)
-                if (code == 401 || code == 402) {
+                if (code == 404 || code == 410) {
+                    unavailableModels.add("$url|$model")
+                } else if (code == 401 || (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))) {
                     break
                 }
             }

@@ -30,7 +30,8 @@ data class ChatMessage(
     val toolArgs: String? = null,
     val toolResult: String? = null,
     var isStreaming: Boolean = false,
-    val imageUri: String? = null
+    val imageUri: String? = null,
+    var titleChoice: SavedTitleChoice? = null
 )
 
 /**
@@ -43,6 +44,90 @@ class IshaChatRepository(private val context: Context, initialUserId: String = "
         private const val TAG = "IshaChatRepo"
         private const val SESSIONS_FILE = "chat_sessions.json"
         private const val CHATS_DIR = "isha_chats"
+        private val META_QUERY_TERMS = setOf(
+            "chat", "pichhli", "pichli", "purani", "previous", "past", "conversation",
+            "pehle", "wali", "doosri", "dusri", "earlier", "last", "humne", "baat",
+            "batao", "bataiye", "remember", "decide", "hua", "time"
+        )
+
+        /**
+         * Scored cross-session search reusing [ChatRecall.terms] token matching,
+         * excluding metadata words and the currently active session.
+         */
+        fun searchAcrossSessions(
+            query: String,
+            sessionsWithMessages: List<Pair<ChatSession, List<ChatMessage>>>,
+            excludeSessionId: String? = null,
+            maxResults: Int = 4
+        ): List<String> {
+            val rawTerms = ChatRecall.terms(query)
+            val terms = rawTerms.filterNot { it in META_QUERY_TERMS }.toSet().ifEmpty { rawTerms }
+            if (terms.isEmpty()) return emptyList()
+            val cleanLower = query.lowercase().trim()
+
+            data class ScoredMatch(
+                val sessionId: String,
+                val score: Int,
+                val timestamp: Long,
+                val dedupKey: Pair<MessageRole, String>,
+                val line: String
+            )
+
+            val hits = mutableListOf<ScoredMatch>()
+            for ((session, msgs) in sessionsWithMessages) {
+                if (excludeSessionId != null && session.id == excludeSessionId) continue
+                val titleTerms = ChatRecall.terms(session.title)
+                val latestChoice = msgs.lastOrNull { it.titleChoice != null }?.titleChoice
+                val sessionContextTerms = msgs.asSequence()
+                    .filter { it.role != MessageRole.TOOL && it.text.isNotBlank() }
+                    .flatMap { ChatRecall.terms(it.text).asSequence() }
+                    .toSet()
+
+                for (msg in msgs) {
+                    if (msg.role == MessageRole.TOOL || msg.text.isBlank()) continue
+                    val msgTerms = ChatRecall.terms(msg.text) + titleTerms
+                    val overlap = msgTerms.intersect(terms).size
+                    val decisionChoice = msg.titleChoice
+                    val decisionOverlap = decisionChoice?.let { tc ->
+                        (ChatRecall.terms(tc.title) + sessionContextTerms).intersect(terms).size
+                    } ?: 0
+                    val lower = msg.text.lowercase()
+                    val phraseBonus = if (cleanLower.length >= 6 && lower.contains(cleanLower)) 2 else 0
+                    val decisionBonus = if (decisionChoice != null && decisionOverlap > 0) {
+                        8 + if (decisionChoice.title == latestChoice?.title) 3 else 0
+                    } else 0
+                    val totalScore = (overlap * 3) + (decisionOverlap * 2) + decisionBonus + phraseBonus
+                    if (totalScore > 0) {
+                        val prefix = if (msg.role == MessageRole.USER) "Boss" else "Isha"
+                        val summaryText = if (decisionChoice != null) {
+                            "${msg.text.take(90)} -> Decided title: \"${decisionChoice.title}\""
+                        } else {
+                            msg.text.take(180)
+                        }
+                        hits += ScoredMatch(
+                            sessionId = session.id,
+                            score = totalScore,
+                            timestamp = msg.timestamp,
+                            dedupKey = msg.role to summaryText,
+                            line = "[Session: ${session.title}] $prefix: \"$summaryText\""
+                        )
+                    }
+                }
+            }
+            val sorted = hits.asSequence()
+                .sortedWith(compareByDescending<ScoredMatch> { it.score }.thenByDescending { it.timestamp })
+                .distinctBy { it.dedupKey }
+                .toList()
+            if (sorted.isEmpty()) return emptyList()
+
+            // Pick top hit per distinct matching session first so no single chat crowds out confirmed decisions in other chats.
+            val primaryPerSession = sorted.distinctBy { it.sessionId }.take(maxResults)
+            val chosenKeys = primaryPerSession.map { it.dedupKey }.toHashSet()
+            val remainder = sorted.filter { it.dedupKey !in chosenKeys }.take((maxResults - primaryPerSession.size).coerceAtLeast(0))
+            return (primaryPerSession + remainder)
+                .sortedWith(compareByDescending<ScoredMatch> { it.score }.thenByDescending { it.timestamp })
+                .map { it.line }
+        }
 
         fun sanitizeUserId(uid: String): String {
             val clean = uid.trim().lowercase()
@@ -60,6 +145,12 @@ class IshaChatRepository(private val context: Context, initialUserId: String = "
             dir.mkdirs()
         }
         return dir
+    }
+
+    private val activeChats = context.getSharedPreferences("active_chats", Context.MODE_PRIVATE)
+    @Synchronized fun activeChat(): String = activeChats.getString(currentUserId, "").orEmpty()
+    @Synchronized fun setActiveChat(id: String) {
+        activeChats.edit().putString(currentUserId, id).apply()
     }
 
     private fun getSessionsFile(): File = File(getUserDir(), SESSIONS_FILE)
@@ -246,27 +337,17 @@ class IshaChatRepository(private val context: Context, initialUserId: String = "
     }
 
     /**
-     * Cross-Session Context Recall: Searches prior conversations for keywords or topics.
+     * Cross-Session Context Recall: Searches prior conversations using scored topic tokens & recency.
      */
     @Synchronized
-    fun searchPastConversations(query: String, maxResults: Int = 3): List<String> {
-        val results = mutableListOf<String>()
-        val terms = query.lowercase().split(Regex("[\\s,_?.!\\-]+")).filter { it.length > 2 }
-        if (terms.isEmpty()) return emptyList()
-
-        val allSessions = getAllSessions()
-        for (session in allSessions) {
-            val msgs = getMessages(session.id)
-            for (msg in msgs) {
-                val lower = msg.text.lowercase()
-                if (terms.any { lower.contains(it) }) {
-                    val prefix = if (msg.role == MessageRole.USER) "Boss" else "Isha"
-                    results.add("[Session: ${session.title}] $prefix: \"${msg.text.take(120)}\"")
-                    if (results.size >= maxResults) return results
-                }
-            }
-        }
-        return results
+    @JvmOverloads
+    fun searchPastConversations(
+        query: String,
+        maxResults: Int = 4,
+        excludeSessionId: String? = null
+    ): List<String> {
+        val sessionsWithMsgs = getAllSessions().map { it to getMessages(it.id) }
+        return searchAcrossSessions(query, sessionsWithMsgs, excludeSessionId, maxResults)
     }
 }
 

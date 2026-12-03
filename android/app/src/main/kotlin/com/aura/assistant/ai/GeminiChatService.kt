@@ -155,6 +155,14 @@ class GeminiChatService(private val context: Context) {
         }
     }
 
+    /** Strips injected metadata sections so tool routing classifies only the user's message. */
+    private fun cleanPromptForToolRouting(prompt: String): String =
+        prompt
+            .substringBefore("\n\n[Decisions from this chat]")
+            .substringBefore("\n\n[Active Screen Context]")
+            .substringBefore("\n\n[Relevant Past Conversation Context]")
+            .trim()
+
     private suspend fun executeStreamRequest(
         history: List<ChatMessage>,
         newPrompt: String,
@@ -257,8 +265,9 @@ class GeminiChatService(private val context: Context) {
         val hasPendingToolTurn = history.takeLast(4).any {
             it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
         }
+        val routingPrompt = cleanPromptForToolRouting(promptToSend)
         val routedToolNames = IshaToolRouter.resolveToolNamesForPrompt(
-            prompt = promptToSend,
+            prompt = routingPrompt,
             hasImage = effectiveImageBytes != null,
             hasPendingToolTurn = hasPendingToolTurn,
             recentTools = recentToolNames,
@@ -595,13 +604,14 @@ class GeminiChatService(private val context: Context) {
             // Include tool declarations so model has schema context:
             // Stay within the union of executed tools + routed prompt tools + follow-up handoff tools instead of dumping all 112 tools.
             val executedNames = executedTools.map { it.first }.toSet()
+            val cleanOrigPrompt = cleanPromptForToolRouting(originalPrompt)
             val needsFollowUpTools = executedNames.any {
                 it in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "read_notifications")
             }
-            val declarations = if (needsFollowUpTools || originalPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || originalPrompt.contains(",")) {
+            val declarations = if (needsFollowUpTools || cleanOrigPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || cleanOrigPrompt.contains(",")) {
                 val followUpSet = mutableSetOf<String>().apply {
                     addAll(executedNames)
-                    addAll(IshaToolRouter.resolveToolNamesForPrompt(originalPrompt, recentTools = executedNames.toList()))
+                    addAll(IshaToolRouter.resolveToolNamesForPrompt(cleanOrigPrompt, recentTools = executedNames.toList()))
                     if (needsFollowUpTools) {
                         addAll(setOf("send_whatsapp", "send_whatsapp_media", "share_media", "stop_continuous_chat", "read_screen_text"))
                     }
@@ -799,7 +809,7 @@ class GeminiChatService(private val context: Context) {
                 it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
             }
             IshaToolRouter.resolveToolNamesForPrompt(
-                prompt = newPrompt,
+                prompt = cleanPromptForToolRouting(newPrompt),
                 hasImage = hasAttachedImage,
                 hasPendingToolTurn = hasPendingToolTurn,
                 recentTools = recentToolNames,
@@ -903,6 +913,11 @@ class GeminiChatService(private val context: Context) {
         return if (isActionIntent) 0.2 else 0.7
     }
 
+    fun resetChatContext() {
+        cachedLastImageBytes = null
+        invalidateSystemInstructionCache()
+    }
+
     fun invalidateSystemInstructionCache() {
         cachedSystemInstruction = null
         cachedAllowedToolsKey = null
@@ -951,7 +966,7 @@ class GeminiChatService(private val context: Context) {
         if (validCalls.isEmpty()) return@coroutineScope emptyList()
 
         val steps = validCalls.map { (name, args) -> LocalStep(name, args) }
-        LocalCommandPlan.run(steps) { step ->
+        com.aura.assistant.autonomy.LocalTasks.run(context, steps) { step ->
             withContext(Dispatchers.Main) { callback.onToolStart(step.name, step.arguments.toString()) }
             com.aura.assistant.execution.ExecutionEngine.executeTool(context, step.name, step.arguments, this)
                 .also { result ->
@@ -1019,32 +1034,7 @@ class GeminiChatService(private val context: Context) {
         val cleanHistory = history.filter {
             (it.text.isNotBlank() || !it.imageUri.isNullOrBlank()) && !it.isStreaming
         }
-        // ⚡ Cross-Modal Bridge Safety Net:
-        // If history is empty (e.g. from Dynamic Island, Widget, or Quick Action),
-        // populate from IshaVoiceContextBridge so context is NEVER lost across surfaces!
-        val effectiveHistory = if (cleanHistory.isEmpty()) {
-            val bridgeTurns = IshaVoiceContextBridge.getRecentTurns(10)
-            if (bridgeTurns.isNotEmpty()) {
-                bridgeTurns.flatMap { turn ->
-                    listOf(
-                        ChatMessage(sessionId = "bridge", role = MessageRole.USER, text = turn.userText),
-                        ChatMessage(sessionId = "bridge", role = MessageRole.ASSISTANT, text = turn.assistantText)
-                    )
-                }
-            } else {
-                cleanHistory
-            }
-        } else {
-            cleanHistory
-        }
-
-        // ⚡ first(1) + last(22): First turn is anchor context; recent 22 turns give isha max short-term memory
-        // (first 3 was often app-startup boilerplate, wasting 2 precious context slots)
-        val historyToSend = if (effectiveHistory.size > 23) {
-            effectiveHistory.take(1) + effectiveHistory.takeLast(22)
-        } else {
-            effectiveHistory
-        }
+        val historyToSend = cleanHistory.takeLast(22)
 
         var lastRole: String? = null
         for (msg in historyToSend) {

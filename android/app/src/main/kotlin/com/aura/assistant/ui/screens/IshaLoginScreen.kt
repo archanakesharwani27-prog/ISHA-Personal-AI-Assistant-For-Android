@@ -92,7 +92,7 @@ fun IshaLoginScreen(
                 val displayName = account.displayName ?: "Boss"
                 val photoUrl = account.photoUrl?.toString()
 
-                IshaAuthManager.loginWithGoogle(context, email, displayName, photoUrl)
+                IshaAuthManager.loginWithGoogle(context, email, displayName, photoUrl, idToken = account.idToken)
                 Toast.makeText(context, "Welcome, $displayName!", Toast.LENGTH_SHORT).show()
                 onLoginSuccess()
             } catch (e: ApiException) {

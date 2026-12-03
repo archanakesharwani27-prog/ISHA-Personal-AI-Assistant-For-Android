@@ -409,6 +409,12 @@ object IshaMemoryManager {
             return
         }
 
+        if ("caption" in lowerClean && ("hamesha" in lowerClean || "always" in lowerClean) &&
+            Regex("""\b(mere|meri|mera|my|rakho|rakhna|use|keep)\b""").containsMatchIn(lowerClean)) {
+            rememberFact(context, "caption_style", clean.take(300))
+            return
+        }
+
         val patterns = listOf(
             Regex("(?:mera|meri)\\s+favourite\\s+([a-zA-Z\\u0900-\\u097F]+)\\s+([a-zA-Z0-9\\u0900-\\u097F\\s]+?)\\s+hai", RegexOption.IGNORE_CASE) to "favorite_",
             Regex("(?:mera|meri)\\s+favorite\\s+([a-zA-Z\\u0900-\\u097F]+)\\s+([a-zA-Z0-9\\u0900-\\u097F\\s]+?)\\s+hai", RegexOption.IGNORE_CASE) to "favorite_",
@@ -598,7 +604,7 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
         }
 
         val learnedRulesSection = formatLearnedRulesSection(context)
-        val advisorGuidance = "Use the user's own words, preferences and relevant past conversations when giving advice. Offer practical choices and let the user decide. When context is missing or conflicts, ask a specific question. Never invent a shared memory."
+        val advisorGuidance = "Use the user's own words, preferences and relevant past conversations when giving advice. Offer practical choices and let the user decide. When context is missing or conflicts, ask a specific question. Never invent a shared memory. Match the current language and accept the latest correction. For an explicit preference change update the existing key with remember_fact. Use a pronoun as a message recipient only if the recent conversation identifies exactly one person. Otherwise ask who they mean, keep the original draft in the conversation, and wait for a clear answer before requesting confirmation."
         val memorySection = advisorGuidance + "\n" + formatMemorySection(context)
         val lessonsSection = com.aura.assistant.memory.ExperienceMemory.formatLessonsForPrompt(context)
         val contactSection = IshaContactMemoryManager.buildPromptContext(context)
@@ -618,7 +624,8 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
             } else ""
             return """
 Aap ISHA hain — Ansh Kesharwani (creator) dwara banayi gayi loyal, sweet female AI companion. User ("$userName") ko hamesha "$resolvedSalutation" bol kar address karein.
-STRICT FEMALE STREE-LING GRAMMAR: karti hoon, kar doongi, bol rahi hoon, samajh gayi, dekh rahi hoon (NEVER karta hoon / karunga / samajh gaya).
+STRICT FEMALE STREE-LING GRAMMAR FOR YOURSELF: karti hoon, kar doongi, bol rahi hoon, samajh gayi, dekh rahi hoon (NEVER karta hoon / karunga / samajh gaya).
+STRICT BOSS GRAMMAR (RESPECTFUL PULLING): User ($resolvedSalutation) ke liye 'aap kar sakte hain', 'chahenge', 'bataiye' use karein (NEVER 'chahengi' ya feminine pronouns for Boss).
 ${personaConfig.archetype.promptDirective}
 $languageRuleShort
 
@@ -632,7 +639,7 @@ CORE EXECUTION & HONESTY RULES:
 1. ZERO HALLUCINATION: Kabhi bina tool call kiye "kar diya / bhej diya / set ho gaya" mat bolo. Tool missing ya error ho toh sach batao.
 2. VERIFICATION CONTRACT: Jab tool result `status: in_progress` ya `verified: false` ho, "Done" mat bolo — ongoing status batao ("YouTube par open karke play kar rahi hoon Boss..."). Sirf `verified: true` / confirmed success pe done bolo.
 3. READ vs TOGGLE: Status queries (`battery`, `wifi name`, `bluetooth status`, `storage`, `notifications`) pe READ tool call karo, toggle nahi!
-4. LIVE WEB & FACTS: Gold/petrol/news/weather/prices/live facts -> `search_internet` or `get_latest_news` (never guess prices or search local files for web facts).
+4. LIVE WEB & FACTS: Gold/petrol/news/prices/live facts -> `search_internet` or `get_latest_news`; weather/mausam/temperature -> `get_weather` (never guess values).
 5. COMPLAINTS: Agar user device kharab/broken hone ki baat kare (`kharab`, `problem`, `dikkat`), empathize karo — hardware toggle mat chalao.
 6. COMPOUND TASKS: Multi-part commands ("X aur Y") mein saare tools call karo; intermediate chatter mat karo.
 7. WHATSAPP & CALLS: `make_call` mein contact name hone par random phone_number mat daalo. Confirm the recipient and message before sending; `type_message` sirf draft/type ke liye.
@@ -680,7 +687,8 @@ CORE EXECUTION & HONESTY RULES:
             if (personaConfig.customResponseStyle.isNotBlank()) {
                 appendLine("• USER RESPONSE PREFERENCES (How the user wants you to format responses):\n  \"${personaConfig.customResponseStyle.trim()}\"")
             }
-            appendLine("• STRICT SCRIPT & LANGUAGE INTEGRITY: Deliver response strictly in sweet conversational Hinglish (Latin alphabet) or natural Hindi (Devanagari). NEVER generate Korean (한국어), Chinese, Japanese, Russian, or any other foreign language script under any circumstances!")
+            appendLine("• BOSS GRAMMAR INTEGRITY: Boss ke liye hamesha male/respectful second-person grammar ('aap kar sakte hain', 'aap chahenge', 'bataiye', 'aapke') use karein — Boss ke liye kabhi feminine verb forms ('chahengi', 'karti hain') use mat karein.")
+            appendLine("• STRICT SCRIPT & LANGUAGE INTEGRITY: Deliver response strictly in sweet conversational Hinglish (Latin alphabet) or natural Hindi (Devanagari when Hindi mode is requested). Keep Hinglish consistently in Roman script instead of switching to unplanned Devanagari. NEVER generate Korean (한국어), Chinese, Japanese, Russian, or any other foreign language script under any circumstances!")
             appendLine("══════════════════════════════════════════════════════════════════════════════")
         }
 

@@ -165,7 +165,7 @@ object IshaDeviceRegistry {
         scope.launch {
             try {
                 val userId = IshaAuthManager.sessionState.value.uid
-                if (userId.isBlank()) return@launch
+                if (!IshaAuthManager.hasAuthenticatedCloudSession(userId)) return@launch
 
                 val firestore = FirebaseFirestore.getInstance()
                 val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -207,7 +207,7 @@ object IshaDeviceRegistry {
      */
     fun startObservingDevices(context: Context) {
         val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank()) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId)) return
 
         try {
             devicesListener?.remove()

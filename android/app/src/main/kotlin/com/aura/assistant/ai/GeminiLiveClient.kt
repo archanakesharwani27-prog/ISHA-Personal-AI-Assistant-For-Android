@@ -1,6 +1,7 @@
 package com.aura.assistant.ai
 
 import com.aura.assistant.execution.LocalCommandPlan
+import kotlinx.coroutines.sync.withLock
 import com.aura.assistant.execution.LocalStep
 
 import android.content.Context
@@ -152,12 +153,12 @@ class GeminiLiveClient(private val context: Context) {
 
     @Volatile
     var recentChatContext: String = ""
-        set(value) {
-            field = value
-            if (initialChatContext.isBlank() && value.isNotBlank()) {
-                initialChatContext = value
-            }
-        }
+        private set
+
+    fun setSessionHistory(snapshot: String) {
+        initialChatContext = snapshot
+        recentChatContext = snapshot
+    }
 
     fun setActiveVoice(voice: String) {
         if (voice.isNotBlank()) {
@@ -203,7 +204,13 @@ class GeminiLiveClient(private val context: Context) {
     val turnCompletedFlow: SharedFlow<LiveVoiceTurn> = _turnCompletedFlow.asSharedFlow()
 
     private val currentUserTurnAccumulator = StringBuilder()
+    private val voiceTurnId = java.util.concurrent.atomic.AtomicLong()
+    private val voiceActionLock = kotlinx.coroutines.sync.Mutex()
+    private val voiceActionResults = java.util.concurrent.ConcurrentHashMap<String, JsonObject>()
+    @Volatile private var voiceActionSummary: String? = null
+
     private val currentAssistantTurnAccumulator = StringBuilder()
+    private val confirmationTranscriptBuffer = StringBuilder()
 
     // ── Context-Preserving Barge-In (ChatGPT style) ───────────────────────────
     // When user interrupts AURA mid-speech, the partial context is NOT discarded.
@@ -255,7 +262,7 @@ class GeminiLiveClient(private val context: Context) {
             }
         }
 
-        recentChatContext = sb.toString().trim()
+        recentChatContext = sb.toString().trim().take(8192)
         Log.d(TAG, "Rolling voice context updated (${turns.size} turns, ${recentVoiceActions.size} actions, length=${recentChatContext.length})")
     }
 
@@ -616,11 +623,7 @@ class GeminiLiveClient(private val context: Context) {
                     val parts = JsonArray().apply {
                         val part = JsonObject().apply {
                             val basePrompt = AuraMemoryManager.buildSystemPrompt(context, isVoiceMode = true, language = activeLanguage)
-                            val crossModalContext = if (recentChatContext.isNotBlank()) {
-                                recentChatContext
-                            } else {
-                                IshaVoiceContextBridge.getFormattedCrossModalContext(15)
-                            }
+                            val crossModalContext = recentChatContext
                             val finalPrompt = if (crossModalContext.isNotBlank()) {
                                 "$basePrompt\n\n💬 RECENT CONVERSATION HISTORY (VOICE-TEXT CONTINUITY):\nThe user was just interacting with you in this session. Here are the most recent exchanges for seamless context continuity:\n$crossModalContext"
                             } else {
@@ -865,6 +868,9 @@ class GeminiLiveClient(private val context: Context) {
                                         _turnCompletedFlow.tryEmit(partialTurn)
                                         IshaVoiceContextBridge.recordVoiceTurn(partialTurn.userText, partialTurn.assistantText)
                                     }
+                                    voiceTurnId.incrementAndGet()
+                                    voiceActionResults.clear()
+                                    voiceActionSummary = null
                                     currentUserTurnAccumulator.clear()
                                     currentAssistantTurnAccumulator.clear()
                                     AuraDiagnostics.updateLive {
@@ -1259,6 +1265,9 @@ class GeminiLiveClient(private val context: Context) {
                         }
                     }
                     // Reset accumulators for the NEXT turn (context is in interruptedContext)
+                    voiceTurnId.incrementAndGet()
+                    voiceActionResults.clear()
+                    voiceActionSummary = null
                     currentUserTurnAccumulator.clear()
                     currentAssistantTurnAccumulator.clear()
                     _liveState.value = AuraLiveState.LISTENING
@@ -1282,6 +1291,14 @@ class GeminiLiveClient(private val context: Context) {
                         clearAssistantStreamer()
                         _transcriptFlow.value = tx
                         currentUserTurnAccumulator.append(tx).append(" ")
+                        if (com.aura.assistant.security.ConfirmationEngine.hasActiveConfirmation()) {
+                            confirmationTranscriptBuffer.append(tx).append(" ")
+                            com.aura.assistant.security.ConfirmationEngine.recordVoiceTranscription(
+                                confirmationTranscriptBuffer.toString()
+                            )
+                        } else {
+                            confirmationTranscriptBuffer.clear()
+                        }
                         val lower = tx.lowercase()
                         if (lower.contains("hindi me baat") || lower.contains("hindi mein baat") || lower.contains("hindi me bolo") || lower.contains("hindi mein bolo") || lower.contains("shuddh hindi") || lower.contains("speak in hindi")) {
                             setVoiceLanguage("hindi")
@@ -1336,7 +1353,12 @@ class GeminiLiveClient(private val context: Context) {
                     serverContent.get("turnComplete").asBoolean) {
                     flushPendingAssistantText()
                     val userTurn = currentUserTurnAccumulator.toString().trim()
-                    val assistantTurn = currentAssistantTurnAccumulator.toString().trim()
+                    val assistantTurn = listOfNotNull(
+                        currentAssistantTurnAccumulator.toString().trim().takeIf { it.isNotBlank() },
+                        voiceActionSummary
+                    ).joinToString("\n\n")
+                    voiceActionSummary = null
+                    voiceActionResults.clear()
                     if (userTurn.isNotBlank() || assistantTurn.isNotBlank()) {
                         val completedTurn = LiveVoiceTurn(
                             userText = if (userTurn.isNotBlank()) userTurn else "Spoken query",
@@ -1351,6 +1373,9 @@ class GeminiLiveClient(private val context: Context) {
                         updateRollingVoiceContext()
                         Log.d(TAG, "Turn complete — context buffer size=${turnBuffer.recentTurns().size}, context updated")
                     }
+                    voiceTurnId.incrementAndGet()
+                    voiceActionResults.clear()
+                    voiceActionSummary = null
                     currentUserTurnAccumulator.clear()
                     currentAssistantTurnAccumulator.clear()
 
@@ -1387,6 +1412,8 @@ class GeminiLiveClient(private val context: Context) {
                     )
                 }
 
+                val spokenRequest = currentUserTurnAccumulator.toString().trim()
+                val requestTurnId = voiceTurnId.get()
                 scope.launch {
                     val calls = (0 until fnCalls.size()).map { j ->
                         val call = fnCalls.get(j).asJsonObject
@@ -1395,19 +1422,70 @@ class GeminiLiveClient(private val context: Context) {
                         val args = call.getAsJsonObject("args") ?: JsonObject()
                         LocalStep(name, args, id)
                     }
-                    val results = LocalCommandPlan.run(calls) { step ->
-                        kotlinx.coroutines.withContext(Dispatchers.IO) {
-                            com.aura.assistant.execution.ExecutionEngine.executeTool(context, step.name, step.arguments, scope, step.id)
+                    val results = voiceActionLock.withLock {
+                        if (requestTurnId != voiceTurnId.get()) return@launch
+                        suspend fun executeStep(step: LocalStep): JsonObject = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            if (requestTurnId != voiceTurnId.get()) throw kotlinx.coroutines.CancellationException("Voice turn ended")
+                            com.aura.assistant.execution.ExecutionEngine.executeTool(
+                                context = context,
+                                toolName = step.name,
+                                arguments = step.arguments,
+                                scope = scope,
+                                callId = step.id,
+                                allowVoiceModelConfirmation = true
+                            )
+                        }
+                        val local = com.aura.assistant.brain.LocalCommandPlanner.parse(spokenRequest)
+                            ?.takeIf { it.size > 1 && it.map { step -> step.name }.distinct().size == it.size && calls.isNotEmpty() && calls.all { call ->
+                                it.any { step -> step.name == IshaToolRegistry.normalizeToolName(call.name) }
+                            } }
+                        if (local != null) {
+                            val canonical = local.associate { step ->
+                                step.name to voiceActionResults["local:${step.name}"]
+                            }
+                            val outcomes = if (canonical.values.all { it != null }) {
+                                local.map { it to checkNotNull(canonical[it.name]) }
+                            } else {
+                                com.aura.assistant.autonomy.LocalTasks.run(context, local, ::executeStep).also { executed ->
+                                    executed.forEach { (step, result) -> voiceActionResults["local:${step.name}"] = result }
+                                }
+                            }
+                            if (requestTurnId != voiceTurnId.get()) return@launch
+                            voiceActionSummary = LocalCommandPlan.report(outcomes)
+                            _transcriptFlow.value = voiceActionSummary.orEmpty()
+                            calls.map { call ->
+                                val matches = outcomes.filter { it.first.name == IshaToolRegistry.normalizeToolName(call.name) }
+                                call to matches.first().second.deepCopy().apply {
+                                    addProperty("local_task_results", voiceActionSummary)
+                                }
+                            }
+                        } else {
+                            val newCalls = calls.filterNot { voiceActionResults.containsKey(it.id) }.map { it.id }.toSet()
+                            com.aura.assistant.autonomy.LocalTasks.run(context, calls) { step ->
+                                voiceActionResults[step.id] ?: executeStep(step).also { voiceActionResults[step.id] = it }
+                            }.also { outcomes ->
+                                if (requestTurnId != voiceTurnId.get()) return@launch
+                                val newOutcomes = outcomes.filter { it.first.id in newCalls }
+                                if (newOutcomes.isNotEmpty()) {
+                                    voiceActionSummary = listOfNotNull(voiceActionSummary, LocalCommandPlan.report(newOutcomes))
+                                        .joinToString("\n")
+                                }
+                            }
                         }
                     }
+                    if (requestTurnId != voiceTurnId.get()) return@launch
                     val responseArray = JsonArray()
                     results.forEach { (step, result) ->
+                        val status = result.get("status")?.asString
+                        if (status == "needs_confirmation") {
+                            confirmationTranscriptBuffer.clear()
+                        }
                         responseArray.add(JsonObject().apply {
                             addProperty("id", step.id)
                             addProperty("name", step.name)
                             add("response", JsonObject().apply { add("output", result) })
                         })
-                        if (result.get("status")?.asString == "success") {
+                        if (status == "success") {
                             recordVoiceToolAction(step.name, step.arguments.toString().take(60))
                         }
                     }
@@ -1470,8 +1548,13 @@ class GeminiLiveClient(private val context: Context) {
             turnBuffer.clear()
             recentVoiceActions.clear()
             initialChatContext = ""
+            voiceTurnId.incrementAndGet()
+            voiceActionResults.clear()
+            voiceActionSummary = null
             currentUserTurnAccumulator.clear()
             currentAssistantTurnAccumulator.clear()
+            confirmationTranscriptBuffer.clear()
+            com.aura.assistant.security.ConfirmationEngine.disarmVoiceConfirmation()
             IshaGatewayConfig.invalidateEphemeralToken()
             webSocket?.close(1000, "User disconnected")
             webSocket = null

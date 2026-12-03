@@ -179,11 +179,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             if (intent?.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
                 val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
                 val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: ""
-                val callerName = if (incomingNumber.isNotBlank()) getContactName(incomingNumber) else "Unknown Caller"
 
                 when (stateStr) {
                     TelephonyManager.EXTRA_STATE_RINGING -> {
-                        IshaCallAnnouncerManager.onCallRinging(ctx, callerName, incomingNumber)
+                        IshaCallAnnouncerManager.onCallRinging(ctx, "", incomingNumber)
                     }
                     TelephonyManager.EXTRA_STATE_OFFHOOK,
                     TelephonyManager.EXTRA_STATE_IDLE -> {
@@ -226,17 +225,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
 
-        // Wake screen on assistant invocation
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-            )
-        }
+        val isVoiceWake = isWakeLaunchIntent(intent)
+        // Only show over lockscreen during explicit Voice/Wake activation; keep normal launches unlocked
+        // so Samsung/Android Keyboard Clipboard, Translate, Copy and Paste work normally.
+        updateLockscreenBehavior(isVoiceWake)
 
         mainHandler.postDelayed({
             checkAndRequestPermissions()
@@ -247,12 +239,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         IshaAuthManager.init(this)
         com.aura.assistant.sync.IshaDeviceRegistry.init(this)
         com.aura.assistant.sync.IshaCrossDeviceBridge.init(this)
-
-        val isVoiceWake = intent.getBooleanExtra("open_voice_mode", false) ||
-                intent.action == WakeWordService.ACTION_WAKE ||
-                intent.action == "com.aura.assistant.WAKE_ACTIVATE" ||
-                intent.action == Intent.ACTION_ASSIST ||
-                intent.action == "android.intent.action.VOICE_COMMAND"
 
         if (!isVoiceWake) {
             startWakeWordService()
@@ -290,9 +276,52 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    private fun isWakeLaunchIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val action = intent.action
+        val reason = intent.getStringExtra(WakeWordService.EXTRA_REASON)
+        return intent.getBooleanExtra("open_voice_mode", false) ||
+            action == WakeWordService.ACTION_WAKE ||
+            action == "com.aura.assistant.WAKE_ACTIVATE" ||
+            action == Intent.ACTION_ASSIST ||
+            action == "android.intent.action.VOICE_COMMAND" ||
+            reason != null
+    }
+
+    fun updateLockscreenBehavior(showOverLockscreen: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(showOverLockscreen)
+            setTurnScreenOn(showOverLockscreen)
+        } else {
+            @Suppress("DEPRECATION")
+            if (showOverLockscreen) {
+                window.addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            } else {
+                window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                )
+            }
+        }
+    }
+
+    fun ensureUnlockedForTextInput() {
+        runOnUiThread {
+            updateLockscreenBehavior(false)
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km?.isKeyguardLocked == true) {
+                runCatching { km.requestDismissKeyguard(this, null) }
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        updateLockscreenBehavior(isWakeLaunchIntent(intent))
         handleWakeIntent(intent)
     }
 
@@ -373,6 +402,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             android.Manifest.permission.CALL_PHONE,
             android.Manifest.permission.READ_PHONE_STATE,
             android.Manifest.permission.READ_CONTACTS,
+            android.Manifest.permission.WRITE_CONTACTS,
+            android.Manifest.permission.READ_CALL_LOG,
+            android.Manifest.permission.WRITE_CALL_LOG,
+            android.Manifest.permission.SEND_SMS,
             android.Manifest.permission.READ_SMS,
             android.Manifest.permission.RECEIVE_SMS,
             android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -380,6 +413,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             perms.add(android.Manifest.permission.ANSWER_PHONE_CALLS)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            perms.add(android.Manifest.permission.BLUETOOTH_CONNECT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -500,6 +536,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         instance = this
+        if (!viewModel.isVoiceModeActive.value && !isWakeLaunchIntent(intent)) {
+            updateLockscreenBehavior(false)
+        }
         AuraDynamicIsland.isAppInForeground = true
         AuraDynamicIsland.hide()
         isShakeDetectionEnabled = getSharedPreferences("aura_settings", Context.MODE_PRIVATE).getBoolean("shake_enabled", false)
@@ -637,7 +676,5 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     // ── Contact Name Resolution ────────────────────────────────────────────────
-    private fun getContactName(phoneNumber: String): String {
-        return IshaCallAnnouncerManager.resolveContactName(this, phoneNumber).first
-    }
+
 }

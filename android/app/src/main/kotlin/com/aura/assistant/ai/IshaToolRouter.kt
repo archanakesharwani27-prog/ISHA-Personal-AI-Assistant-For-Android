@@ -68,6 +68,7 @@ object IshaToolRouter {
         "get_recent_calls",
         "read_screen_text",
         "send_email",
+        "schedule_message_task",
         "toggle_message_announcements"
     )
 
@@ -91,13 +92,15 @@ object IshaToolRouter {
 
     val TIME_PRODUCTIVITY_TOOLS = setOf(
         "create_alarm",
+        "create_reminder",
+        "schedule_message_task",
         "set_timer",
         "get_current_time",
         "add_calendar_event",
         "create_quick_note",
         "calculate",
         "remember_fact",
-        "recall_memory",
+        "recall_memory", "forget_fact",
         "teach_command_rule"
     )
 
@@ -134,8 +137,10 @@ object IshaToolRouter {
 
     val WEB_TOOLS = setOf(
         "search_internet",
+        "get_weather",
         "web_search",
         "get_latest_news",
+        "get_weather",
         "browser_control"
     )
 
@@ -164,7 +169,9 @@ object IshaToolRouter {
 
     // ── 2. Live Voice Core Tools (Lean Setup for Gemini Live WebSocket) ──────────
     val LIVE_VOICE_CORE_TOOLS = setOf(
-        "remember_fact", "recall_memory",
+        "remember_fact", "recall_memory", "forget_fact",
+        "create_reminder",
+        "schedule_message_task",
         "run_named_routine",
         "dispatch_remote_command",
         "open_app",
@@ -189,6 +196,7 @@ object IshaToolRouter {
         "get_current_time",
         "get_battery_status",
         "search_internet",
+        "get_weather",
         "read_screen_text",
         "write_local_file",
         "open_local_file",
@@ -227,7 +235,17 @@ object IshaToolRouter {
     )
 
     private val MEDIA_PATTERN = Pattern.compile(
-        "\\b(song|gana|gaana|music|geet|play|baja|bajao|chala|chalao|sunao|youtube|spotify|shorts|short|subscribe|like video|skip ad|video|volume badhao|volume kam|pause|resume|next song)\\b",
+        "\\b(song|gana|gaana|music|geet|play|baja|bajao|chala|chalao|youtube|spotify|shorts|short|subscribe|like video|skip ad|video|volume badhao|volume kam|pause|resume|next song)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val CREATIVE_WRITING_ONLY_PATTERN = Pattern.compile(
+        "\\b(title|titles|caption|captions|script|ideas|suggest|joke|jokes|chutkula|story|kahani|shayari|poem|kavita|quote|quotes)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val EXPLICIT_MEDIA_CONTROL_PATTERN = Pattern.compile(
+        "\\b(play|baja|bajao|chala|chalao|youtube|spotify|pause|resume|next song|skip|like video|subscribe|shorts|short)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -242,12 +260,12 @@ object IshaToolRouter {
     )
 
     private val COMMS_PATTERN = Pattern.compile(
-        "\\b(call|dial|phone|whatsapp|whatsap|message|msg|sms|recent sms|email|mail|bhejo|bhej|send|share|text|chat|kaat do|uthalo|contact|number|kiska|caller|spam|unknown|identify|pehechan|pahchan|reply|jawab|baat|baatein|bolo|likho|kaho|kah do|unhe|usse|continuous|continue|continues|padho|padh|check|dekho|sunao|kya bola|kya likha|kya aaya|kya bheja|pucho|poocho|notification|notifications|clear notification|clear notifications|hata do|saaf kardo|status lagao|backup)\\b",
+        "\\b(call|dial|whatsapp|whatsap|message|msg|sms|recent sms|email|mail|bhejo|bhej|send|share|text|kaat do|uthalo|contact|number|kiska|caller|spam|unknown|identify|pehechan|pahchan|reply|jawab|baat|baatein|likho|kaho|kah do|unse|unhe|usse|continuous|continue|continues|kya bola|kya likha|kya aaya|kya bheja|pucho|poocho|notification|notifications|clear notification|clear notifications|saaf kardo|status lagao|backup|inbox)\\b|\\b(?:phone\\s+(?:kar|karo|lagao|laga|mila|aaya|uthalo|uthao|kaat|kaato|number|pe)|kiska\\s+phone|chat\\s+(?:kar|karo|on|shuru|band|kholo|dekho|padho)|(?:se|par)\\s+chat|chatting)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val TIME_PATTERN = Pattern.compile(
-        "\\b(alarm|timer|time|samay|kitne baje|remind|reminder|calendar|meeting|schedule|note|calculator|hisaab|calculate|yaad rakhna|remember|recall|teach|rule)\\b",
+        "\\b(alarm|timer|time|samay|kitne baje|remind|reminder|calendar|meeting|schedule|scheduled|wish|birthday|midnight|aadhi raat|note|calculator|hisaab|calculate|yaad rakhna|remember|recall|teach|rule)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -297,7 +315,11 @@ object IshaToolRouter {
         recentTools: List<String> = emptyList(),
         recentUserPrompts: List<String> = emptyList()
     ): Set<String> {
-        val clean = prompt.trim()
+        val clean = prompt
+            .substringBefore("\n\n[Decisions from this chat]")
+            .substringBefore("\n\n[Active Screen Context]")
+            .substringBefore("\n\n[Relevant Past Conversation Context]")
+            .trim()
         if (clean.isEmpty()) return emptySet()
 
         // 1. Direct Multimodal Screen / Camera Perception:
@@ -312,7 +334,9 @@ object IshaToolRouter {
         // 3. Domain Intent Matching
         val selectedNames = mutableSetOf<String>()
 
-        if (!isComplaint && MEDIA_PATTERN.matcher(clean).find()) {
+        val isCreativeVideoPrompt = CREATIVE_WRITING_ONLY_PATTERN.matcher(clean).find() &&
+            !EXPLICIT_MEDIA_CONTROL_PATTERN.matcher(clean).find()
+        if (!isComplaint && !isCreativeVideoPrompt && MEDIA_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(MEDIA_TOOLS)
         }
         if (!isComplaint && (HARDWARE_PATTERN.matcher(clean).find() || UNLOCK_PATTERN.matcher(clean).find())) {

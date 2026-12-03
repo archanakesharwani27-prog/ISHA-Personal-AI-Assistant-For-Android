@@ -1,0 +1,505 @@
+{
+  "date": "2026-12-01",
+  "scope": "Controlled native Android UI fixture; not a voice or third-party app benchmark",
+  "runs": [
+    {
+      "device": "SM-A146B",
+      "android": "15",
+      "package": "com.isha.assistant.test",
+      "running": false,
+      "checks": [
+        {
+          "case": "exact_label_tap",
+          "passed": true,
+          "elapsed_ms": 143
+        },
+        {
+          "case": "changed_control_no_stale_tap",
+          "passed": true,
+          "elapsed_ms": 318
+        },
+        {
+          "case": "duplicate_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 20
+        },
+        {
+          "case": "partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 21
+        },
+        {
+          "case": "autonomous_partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 9
+        },
+        {
+          "case": "missing_label_no_navigation",
+          "passed": true,
+          "elapsed_ms": 21
+        },
+        {
+          "case": "wrong_package_no_tap",
+          "passed": true,
+          "elapsed_ms": 9
+        },
+        {
+          "case": "type_and_exact_field_readback",
+          "passed": true,
+          "elapsed_ms": 78
+        },
+        {
+          "case": "matching_prefix_is_not_verified",
+          "passed": true,
+          "elapsed_ms": 16
+        },
+        {
+          "case": "noneditable_text_is_not_evidence",
+          "passed": true,
+          "elapsed_ms": 14
+        },
+        {
+          "case": "password_field_not_typed",
+          "passed": true,
+          "elapsed_ms": 146
+        },
+        {
+          "case": "multiple_unfocused_fields_no_type",
+          "passed": true,
+          "elapsed_ms": 95
+        },
+        {
+          "case": "wrong_package_no_type",
+          "passed": true,
+          "elapsed_ms": 9
+        },
+        {
+          "case": "shared_runner_typing_verified",
+          "passed": true,
+          "elapsed_ms": 192
+        },
+        {
+          "case": "nested_scroll_actual_movement",
+          "passed": true,
+          "elapsed_ms": 58
+        },
+        {
+          "case": "wrong_package_no_scroll",
+          "passed": true,
+          "elapsed_ms": 12
+        }
+      ],
+      "typing_readback": {
+        "dispatched": true,
+        "field_matches": true,
+        "evidence_matched": true
+      }
+    },
+    {
+      "device": "SM-A146B",
+      "android": "15",
+      "package": "com.isha.assistant.test",
+      "running": false,
+      "checks": [
+        {
+          "case": "exact_label_tap",
+          "passed": true,
+          "elapsed_ms": 138
+        },
+        {
+          "case": "changed_control_no_stale_tap",
+          "passed": true,
+          "elapsed_ms": 330
+        },
+        {
+          "case": "duplicate_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 24
+        },
+        {
+          "case": "partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 24
+        },
+        {
+          "case": "autonomous_partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 21
+        },
+        {
+          "case": "missing_label_no_navigation",
+          "passed": true,
+          "elapsed_ms": 32
+        },
+        {
+          "case": "wrong_package_no_tap",
+          "passed": true,
+          "elapsed_ms": 13
+        },
+        {
+          "case": "type_and_exact_field_readback",
+          "passed": true,
+          "elapsed_ms": 64
+        },
+        {
+          "case": "matching_prefix_is_not_verified",
+          "passed": true,
+          "elapsed_ms": 16
+        },
+        {
+          "case": "noneditable_text_is_not_evidence",
+          "passed": true,
+          "elapsed_ms": 10
+        },
+        {
+          "case": "password_field_not_typed",
+          "passed": true,
+          "elapsed_ms": 109
+        },
+        {
+          "case": "multiple_unfocused_fields_no_type",
+          "passed": true,
+          "elapsed_ms": 99
+        },
+        {
+          "case": "wrong_package_no_type",
+          "passed": true,
+          "elapsed_ms": 9
+        },
+        {
+          "case": "shared_runner_typing_verified",
+          "passed": true,
+          "elapsed_ms": 129
+        },
+        {
+          "case": "nested_scroll_actual_movement",
+          "passed": true,
+          "elapsed_ms": 60
+        },
+        {
+          "case": "wrong_package_no_scroll",
+          "passed": true,
+          "elapsed_ms": 12
+        }
+      ],
+      "typing_readback": {
+        "dispatched": true,
+        "field_matches": true,
+        "evidence_matched": true
+      }
+    },
+    {
+      "device": "SM-A146B",
+      "android": "15",
+      "package": "com.isha.assistant.test",
+      "running": false,
+      "checks": [
+        {
+          "case": "exact_label_tap",
+          "passed": true,
+          "elapsed_ms": 157
+        },
+        {
+          "case": "changed_control_no_stale_tap",
+          "passed": true,
+          "elapsed_ms": 331
+        },
+        {
+          "case": "duplicate_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 26
+        },
+        {
+          "case": "partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 29
+        },
+        {
+          "case": "autonomous_partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 23
+        },
+        {
+          "case": "missing_label_no_navigation",
+          "passed": true,
+          "elapsed_ms": 30
+        },
+        {
+          "case": "wrong_package_no_tap",
+          "passed": true,
+          "elapsed_ms": 15
+        },
+        {
+          "case": "type_and_exact_field_readback",
+          "passed": true,
+          "elapsed_ms": 87
+        },
+        {
+          "case": "matching_prefix_is_not_verified",
+          "passed": true,
+          "elapsed_ms": 19
+        },
+        {
+          "case": "noneditable_text_is_not_evidence",
+          "passed": true,
+          "elapsed_ms": 16
+        },
+        {
+          "case": "password_field_not_typed",
+          "passed": true,
+          "elapsed_ms": 116
+        },
+        {
+          "case": "multiple_unfocused_fields_no_type",
+          "passed": true,
+          "elapsed_ms": 124
+        },
+        {
+          "case": "wrong_package_no_type",
+          "passed": true,
+          "elapsed_ms": 13
+        },
+        {
+          "case": "shared_runner_typing_verified",
+          "passed": true,
+          "elapsed_ms": 137
+        },
+        {
+          "case": "nested_scroll_actual_movement",
+          "passed": true,
+          "elapsed_ms": 74
+        },
+        {
+          "case": "wrong_package_no_scroll",
+          "passed": true,
+          "elapsed_ms": 13
+        }
+      ],
+      "typing_readback": {
+        "dispatched": true,
+        "field_matches": true,
+        "evidence_matched": true
+      }
+    },
+    {
+      "device": "SM-A146B",
+      "android": "15",
+      "package": "com.isha.assistant.test",
+      "running": false,
+      "checks": [
+        {
+          "case": "exact_label_tap",
+          "passed": true,
+          "elapsed_ms": 149
+        },
+        {
+          "case": "changed_control_no_stale_tap",
+          "passed": true,
+          "elapsed_ms": 332
+        },
+        {
+          "case": "duplicate_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 18
+        },
+        {
+          "case": "partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 16
+        },
+        {
+          "case": "autonomous_partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 18
+        },
+        {
+          "case": "missing_label_no_navigation",
+          "passed": true,
+          "elapsed_ms": 28
+        },
+        {
+          "case": "wrong_package_no_tap",
+          "passed": true,
+          "elapsed_ms": 12
+        },
+        {
+          "case": "type_and_exact_field_readback",
+          "passed": true,
+          "elapsed_ms": 60
+        },
+        {
+          "case": "matching_prefix_is_not_verified",
+          "passed": true,
+          "elapsed_ms": 17
+        },
+        {
+          "case": "noneditable_text_is_not_evidence",
+          "passed": true,
+          "elapsed_ms": 7
+        },
+        {
+          "case": "password_field_not_typed",
+          "passed": true,
+          "elapsed_ms": 114
+        },
+        {
+          "case": "multiple_unfocused_fields_no_type",
+          "passed": true,
+          "elapsed_ms": 119
+        },
+        {
+          "case": "wrong_package_no_type",
+          "passed": true,
+          "elapsed_ms": 10
+        },
+        {
+          "case": "shared_runner_typing_verified",
+          "passed": true,
+          "elapsed_ms": 124
+        },
+        {
+          "case": "nested_scroll_actual_movement",
+          "passed": true,
+          "elapsed_ms": 68
+        },
+        {
+          "case": "wrong_package_no_scroll",
+          "passed": true,
+          "elapsed_ms": 13
+        }
+      ],
+      "typing_readback": {
+        "dispatched": true,
+        "field_matches": true,
+        "evidence_matched": true
+      }
+    },
+    {
+      "device": "SM-A146B",
+      "android": "15",
+      "package": "com.isha.assistant.test",
+      "running": false,
+      "checks": [
+        {
+          "case": "exact_label_tap",
+          "passed": true,
+          "elapsed_ms": 165
+        },
+        {
+          "case": "changed_control_no_stale_tap",
+          "passed": true,
+          "elapsed_ms": 331
+        },
+        {
+          "case": "duplicate_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 23
+        },
+        {
+          "case": "partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 22
+        },
+        {
+          "case": "autonomous_partial_label_no_tap",
+          "passed": true,
+          "elapsed_ms": 22
+        },
+        {
+          "case": "missing_label_no_navigation",
+          "passed": true,
+          "elapsed_ms": 31
+        },
+        {
+          "case": "wrong_package_no_tap",
+          "passed": true,
+          "elapsed_ms": 12
+        },
+        {
+          "case": "type_and_exact_field_readback",
+          "passed": true,
+          "elapsed_ms": 68
+        },
+        {
+          "case": "matching_prefix_is_not_verified",
+          "passed": true,
+          "elapsed_ms": 20
+        },
+        {
+          "case": "noneditable_text_is_not_evidence",
+          "passed": true,
+          "elapsed_ms": 15
+        },
+        {
+          "case": "password_field_not_typed",
+          "passed": true,
+          "elapsed_ms": 126
+        },
+        {
+          "case": "multiple_unfocused_fields_no_type",
+          "passed": true,
+          "elapsed_ms": 111
+        },
+        {
+          "case": "wrong_package_no_type",
+          "passed": true,
+          "elapsed_ms": 13
+        },
+        {
+          "case": "shared_runner_typing_verified",
+          "passed": true,
+          "elapsed_ms": 141
+        },
+        {
+          "case": "nested_scroll_actual_movement",
+          "passed": true,
+          "elapsed_ms": 64
+        },
+        {
+          "case": "wrong_package_no_scroll",
+          "passed": true,
+          "elapsed_ms": 13
+        }
+      ],
+      "typing_readback": {
+        "dispatched": true,
+        "field_matches": true,
+        "evidence_matched": true
+      }
+    }
+  ],
+  "screen_off_guard": {
+    "locked_or_screen_off": true,
+    "service_connected": true,
+    "tap_rejected": true,
+    "label_tap_rejected": true,
+    "typing_rejected": true,
+    "scroll_rejected": true,
+    "fixture_unchanged": true
+  },
+  "summary": {
+    "physical_fixture_checks": 80,
+    "failed_checks": 0
+  },
+  "apk_sha256": "d84560b6ef57fb683dd6448b6047797b12d8f837c49a21b8ced049e9019dae77",
+  "unit_tests": {
+    "tests": 43,
+    "failures": 0,
+    "errors": 0
+  },
+  "not_tested": [
+    "Voice/acoustic input",
+    "WhatsApp/Instagram end-to-end workflows",
+    "Cross-app model planning",
+    "Third-party app-version compatibility",
+    "LAVA physical run of these changes"
+  ],
+  "timing_scope": "Elapsed times cover this controlled fixture check; not full voice/text command latency. Some checks contain deliberate fixture setup delays.",
+  "regressions_fixed": [
+    "Generic typing propagates actual action rejection",
+    "Exact editable field readback refreshes cached nodes",
+    "Missing/ambiguous/partial generic targets do not trigger other taps or Back",
+    "Generic scroll finds a nested dominant scroll container",
+    "Password and wrong-package targets are rejected"
+  ]
+}

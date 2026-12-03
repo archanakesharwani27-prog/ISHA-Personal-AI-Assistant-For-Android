@@ -22,6 +22,9 @@ object IshaSettingsManager {
     private const val KEY_SOUND_ENABLED = "sound_enabled"
     private const val KEY_MESSAGE_SPEAK = "message_speak_enabled"
     private const val KEY_CALL_ANNOUNCEMENT = "call_announcement_enabled"
+    private const val KEY_FLOATING_CALLER_HUD = "floating_caller_hud_enabled"
+    private const val KEY_AUTO_DECLINE_SPAM = "auto_decline_spam_enabled"
+    private const val KEY_COMMUNITY_CALLER_ID = "community_caller_id_enabled"
 
     private var prefs: SharedPreferences? = null
 
@@ -112,6 +115,30 @@ object IshaSettingsManager {
 
     fun isCallAnnouncementEnabled(context: Context): Boolean {
         return getPrefs(context).getBoolean(KEY_CALL_ANNOUNCEMENT, true)
+    }
+
+    fun isFloatingCallerHudEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_FLOATING_CALLER_HUD, false)
+    }
+
+    fun setFloatingCallerHudEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_FLOATING_CALLER_HUD, enabled).apply()
+    }
+
+    fun isAutoDeclineSpamEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_AUTO_DECLINE_SPAM, false)
+    }
+
+    fun setAutoDeclineSpamEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_AUTO_DECLINE_SPAM, enabled).apply()
+    }
+
+    fun isCommunityCallerIdEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_COMMUNITY_CALLER_ID, true)
+    }
+
+    fun setCommunityCallerIdEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_COMMUNITY_CALLER_ID, enabled).apply()
     }
 
     fun getSavedVoice(context: Context): String {

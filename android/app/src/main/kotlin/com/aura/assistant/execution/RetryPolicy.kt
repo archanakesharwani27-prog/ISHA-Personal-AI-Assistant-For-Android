@@ -41,7 +41,7 @@ data class RetryPolicy(
             return when (toolName) {
                 "chat_on_whatsapp", "send_whatsapp", "send_whatsapp_media" -> 15_000L
                 "install_store_app", "autonomous_ui_action", "cross_app_workflow" -> 20_000L
-                "web_search", "search_internet", "get_weather", "get_latest_news" -> 10_000L
+                "web_search", "search_internet", "get_weather", "get_latest_news", "identify_caller" -> 12_000L
                 "take_screenshot", "screen_tap", "find_and_tap" -> 5_000L
                 "toggle_flashlight", "set_volume", "set_brightness", "get_battery_status" -> 1_500L
                 else -> 6_000L

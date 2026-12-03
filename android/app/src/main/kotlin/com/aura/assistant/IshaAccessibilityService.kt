@@ -210,6 +210,43 @@ open class IshaAccessibilityService : AccessibilityService() {
 
         val root = rootInActiveWindow ?: return
 
+        // Live Dialer / Truecaller Multi-Window Overlay Capture while call is ringing
+        val callerApps = setOf("com.google.android.dialer", "com.truecaller", "com.android.incallui", "com.samsung.android.incallui", "com.android.dialer")
+        if (IshaCallAnnouncerManager.isRinging) {
+            val ringingNumber = IshaCallAnnouncerManager.currentCallerNumber
+            val allWindows = runCatching { windows }.getOrNull().orEmpty()
+            var detectedPkg: String? = null
+            var candidateName: String? = null
+            for (win in allWindows) {
+                val wRoot = runCatching { win.root }.getOrNull() ?: continue
+                val wPkg = wRoot.packageName?.toString() ?: continue
+                if (wPkg !in callerApps) continue
+                val found = extractVisibleCallerNameFromTree(wRoot, ringingNumber)
+                if (!found.isNullOrBlank()) {
+                    detectedPkg = wPkg
+                    candidateName = found
+                    break
+                }
+            }
+            if (candidateName.isNullOrBlank() && pkg in callerApps) {
+                detectedPkg = pkg
+                candidateName = extractVisibleCallerNameFromTree(root, ringingNumber)
+            }
+            if (!candidateName.isNullOrBlank()) {
+                val appLabel = when (detectedPkg) {
+                    "com.truecaller" -> "Truecaller Screen"
+                    "com.google.android.dialer" -> "Google Phone Screen"
+                    else -> "Dialer Screen"
+                }
+                IshaCallAnnouncerManager.onLiveCallerBannerUpdated(
+                    context = applicationContext,
+                    callerName = candidateName,
+                    numberHint = ringingNumber,
+                    source = appLabel
+                )
+            }
+        }
+
         // Legacy handlers
         if (pkg == PKG_WHATSAPP || pkg == PKG_WA_BIZ) {
             val contactTitle = getWhatsappActiveContactTitle()
@@ -315,6 +352,7 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     private fun executeNextStep() {
         val plan = pendingPlan ?: return
+        if (!canInteractWithScreen()) { onPlanFinished(false); return }
         if (planIndex >= plan.size) { onPlanFinished(true); return }
         val step = plan[planIndex]
 
@@ -2629,40 +2667,30 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         return performSwipe(x, startY, x, endY, 260)
     }
 
-    fun performClickByText(text: String): Boolean {
-        val root = rootInActiveWindow
-        if (root != null && clickFirstMatch(root, listOf(text.lowercase()))) {
-            return true
-        }
-        // Fallback across all active on-screen windows (system dialogs, launcher overlays)
-        try {
-            for (win in windows) {
-                val winRoot = win.root ?: continue
-                if (clickFirstMatch(winRoot, listOf(text.lowercase()))) {
-                    return true
-                }
-            }
-        } catch (_: Exception) {}
-
-        // Self-healing popup dismissal: If a modal popup/dialog is obstructing the view, dismiss it and retry once
-        try {
-            val (dismissed, _) = dismissInterruptingDialogsOrAds(fallbackToBack = true)
-            if (dismissed) {
-                Thread.sleep(250)
-                val retryRoot = rootInActiveWindow
-                if (retryRoot != null && clickFirstMatch(retryRoot, listOf(text.lowercase()))) {
-                    return true
-                }
-            }
-        } catch (_: Exception) {}
-
-        return false
+    fun performClickByText(text: String, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        val controls = screenControls(root, clicks = true)
+        val target = com.aura.assistant.execution.ScreenControlPolicy.clickTarget(text, controls.map { it.first }) ?: return false
+        return controls.firstOrNull { it.first.key == target }?.second?.let { clickNodeOrTap(it) } == true
     }
 
-    fun scrollWindow(down: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+    fun scrollWindow(down: Boolean, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
         val action = if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        return root.performAction(action)
+        val candidates = mutableListOf<Pair<AccessibilityNodeInfo, Long>>()
+        fun collect(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 30) return
+            if (node.isVisibleToUser && node.isEnabled && node.isScrollable && node.actionList.any { it.id == action }) {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                candidates += node to bounds.width().toLong() * bounds.height()
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it, depth + 1) }
+        }
+        collect(root, 0)
+        val ranked = candidates.sortedByDescending { it.second }
+        val target = ranked.firstOrNull() ?: return false
+        if (ranked.size > 1 && target.second <= ranked[1].second * 1.2) return false
+        return isCurrentScreenTarget(target.first) && target.first.performAction(action)
     }
 
     fun answerIncomingCall(): Boolean {
@@ -2948,19 +2976,16 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
      * Searches active hierarchy for any matching button/text keyword and taps or types into it.
      */
     fun armAutonomousUiAction(targetKeywords: List<String>, typeText: String? = null): Boolean {
-        val root = rootInActiveWindow
-        var matched = false
-        if (root != null) {
-            matched = clickFirstMatch(root, targetKeywords.map { it.lowercase() })
-        }
+        val root = currentInteractionRoot(null) ?: return false
+        val controls = screenControls(root, clicks = true)
+        val target = com.aura.assistant.execution.ScreenControlPolicy.clickTargets(targetKeywords, controls.map { it.first }) ?: return false
+        val matched = controls.firstOrNull { it.first.key == target }?.second?.let { clickNodeOrTap(it) } == true
         if (matched && !typeText.isNullOrBlank()) {
-            val windowId = root?.windowId
+            val windowId = root.windowId
+            val pkg = root.packageName?.toString()
             stepHandler.postDelayed({
                 if (rootInActiveWindow?.windowId != windowId) return@postDelayed
-                val edit = findFocusedEditText(rootInActiveWindow)
-                if (edit != null) {
-                    typeIntoNode(edit, typeText)
-                }
+                performTypeText(typeText, pkg)
             }, 500L)
         }
         return matched
@@ -3182,7 +3207,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
     // ── New: Swipe Gesture ────────────────────────────────────────────────────
 
     fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !canInteractWithScreen()) return false
         val path = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.toLong())
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -3412,7 +3437,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
      * Simulates genuine human finger touch across all apps (Compose, Flutter, React Native, Unity).
      */
     fun performTap(x: Float, y: Float): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !canInteractWithScreen()) return false
         val path = Path().apply {
             moveTo(x, y)
             lineTo(x + 1f, y + 1f)
@@ -3426,7 +3451,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
      * Dispatches a real physical long-press touch gesture at exact screen coordinates (x, y).
      */
     fun performLongPress(x: Float, y: Float, durationMs: Long = 1100L): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !canInteractWithScreen()) return false
         val path = Path().apply {
             moveTo(x, y)
             lineTo(x + 1f, y + 1f)
@@ -3446,11 +3471,50 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
     /**
      * Types text into the currently focused or first available editable field.
      */
-    fun performTypeText(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val edit = findFocusedEditText(root) ?: return false
-        typeIntoNode(edit, text)
-        return true
+    fun performTypeText(text: String, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        val controls = screenControls(root, clicks = false)
+        val target = com.aura.assistant.execution.ScreenControlPolicy.inputTarget(controls.map { it.first }) ?: return false
+        return controls.firstOrNull { it.first.key == target }?.second?.let { typeIntoNode(it, text) } == true
+    }
+
+    fun hasExactEditableText(text: String, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        return com.aura.assistant.execution.ScreenControlPolicy.exactInputText(text, screenControls(root, clicks = false).map { it.first })
+    }
+
+    private fun currentInteractionRoot(expectedPackage: String?): AccessibilityNodeInfo? {
+        if (!canInteractWithScreen()) return null
+        return rootInActiveWindow?.takeIf { expectedPackage == null || it.packageName?.toString() == expectedPackage }
+    }
+
+    private fun screenControls(root: AccessibilityNodeInfo, clicks: Boolean): List<Pair<com.aura.assistant.execution.ScreenControl, AccessibilityNodeInfo>> {
+        val controls = mutableListOf<Pair<com.aura.assistant.execution.ScreenControl, AccessibilityNodeInfo>>()
+        var visited = 0
+        fun collect(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 30 || visited++ >= 1000) return
+            // Edit text may change before Android delivers its content-change event.
+            // Refresh it explicitly so verification reads the current field, not cached text.
+            if (!clicks && node.isEditable && !node.refresh()) return
+            var target: AccessibilityNodeInfo? = node
+            if (clicks) {
+                var parents = 0
+                while (target != null && !target.isClickable && !target.isEditable && parents++ < 5) target = target.parent
+                if (target?.isClickable != true && target?.isEditable != true) target = null
+            }
+            if (target != null && (clicks || node.isEditable)) {
+                val bounds = Rect().also(target::getBoundsInScreen)
+                val key = "${target.windowId}:${target.viewIdResourceName}:$bounds"
+                controls += com.aura.assistant.execution.ScreenControl(key = key,
+                    text = node.text?.toString().orEmpty(), description = node.contentDescription?.toString().orEmpty(),
+                    resourceId = node.viewIdResourceName.orEmpty(), visible = node.isVisibleToUser && target.isVisibleToUser,
+                    enabled = node.isEnabled && target.isEnabled, editable = node.isEditable,
+                    focused = node.isFocused, password = node.isPassword) to target
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { collect(it, depth + 1) }
+        }
+        collect(root, 0)
+        return controls
     }
 
     /**
@@ -3500,7 +3564,27 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    private fun canInteractWithScreen(): Boolean {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
+        return power?.isInteractive == true && keyguard?.isKeyguardLocked == false
+    }
+
+    /** Reject stale controls when another app or a changed screen replaces the observed target. */
+    private fun isCurrentScreenTarget(node: AccessibilityNodeInfo): Boolean {
+        if (!canInteractWithScreen()) return false
+        val observedText = node.text?.toString()
+        val observedDescription = node.contentDescription?.toString()
+        val observedId = node.viewIdResourceName
+        if (!node.refresh() || !node.isVisibleToUser || !node.isEnabled) return false
+        if (observedText != node.text?.toString() || observedDescription != node.contentDescription?.toString() ||
+            observedId != node.viewIdResourceName) return false
+        val foreground = rootInActiveWindow ?: return false
+        return node.packageName?.toString() == foreground.packageName?.toString() && node.windowId == foreground.windowId
+    }
+
     private fun typeIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (!isCurrentScreenTarget(node) || !node.isEditable || node.isPassword) return false
         node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
         node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {
@@ -3543,7 +3627,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
      * If Accessibility click fails, performs physical touch tap on screen coordinates.
      */
     fun clickNodeOrTap(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null) return false
+        if (node == null || !isCurrentScreenTarget(node)) return false
         var target: AccessibilityNodeInfo? = node
         while (target != null && !target.isClickable) target = target.parent
         val clicked = target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
@@ -4055,6 +4139,47 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             if (match != null) return match
         }
         return null
+    }
+
+    private fun extractVisibleCallerNameFromTree(root: AccessibilityNodeInfo?, ringingNumber: String): String? {
+        if (root == null) return null
+        val targetLast10 = ringingNumber.filter(Char::isDigit).takeLast(10)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var numberMatched = targetLast10.isEmpty()
+        var namedIdCandidate: String? = null
+        var fallbackCandidate: String? = null
+        val ignoredDialerUi = setOf(
+            "swipe to answer", "slide to answer", "add call", "send message",
+            "remind me", "bluetooth", "speaker", "keypad", "record", "extra volume",
+            "incoming call", "video call", "voice call", "calling", "end call",
+            "verified caller", "spam risk", "potential spam", "powered by truecaller"
+        )
+        while (queue.isNotEmpty() && visited++ < 90) {
+            val node = queue.removeFirst()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val id = node.viewIdResourceName.orEmpty().substringAfterLast('/').lowercase()
+            if (text.isNotBlank()) {
+                val nodeDigits = text.filter(Char::isDigit)
+                if (targetLast10.length >= 7 && (nodeDigits == targetLast10 || nodeDigits.endsWith(targetLast10) ||
+                        com.aura.assistant.ai.IshaCallerLookupEngine.normalize(text) == ringingNumber)) {
+                    numberMatched = true
+                }
+                val lowerText = text.lowercase()
+                val looksUiChrome = ignoredDialerUi.any { lowerText.contains(it) }
+                if (!looksUiChrome && com.aura.assistant.ai.IshaCallerVault.isValidCallerName(text)) {
+                    if (namedIdCandidate == null && ("name" in id || "caller" in id || "title" in id || id == "primary")) {
+                        namedIdCandidate = text
+                    } else if (fallbackCandidate == null && id.isEmpty()) {
+                        fallbackCandidate = text
+                    }
+                }
+            }
+            if (numberMatched && namedIdCandidate != null) return namedIdCandidate
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+        }
+        return namedIdCandidate ?: if (numberMatched) fallbackCandidate else null
     }
 }
 

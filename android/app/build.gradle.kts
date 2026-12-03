@@ -5,7 +5,14 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.gms.google-services")
+    id("com.google.gms.google-services") apply false
+}
+
+val ishaTestInstall = providers.gradleProperty("ishaTestInstall").orNull == "true"
+if (!ishaTestInstall) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/side-by-side"))
 }
 
 val localProperties = Properties().apply {
@@ -28,6 +35,7 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "2.1.0"
+        manifestPlaceholders["ishaAppLabel"] = "@string/app_name"
 
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
         buildConfigField("String", "GROQ_API_KEY", "\"$groqApiKey\"")
@@ -60,6 +68,10 @@ android {
         }
         debug {
             signingConfig = signingConfigs.getByName("debug")
+            if (ishaTestInstall) {
+                applicationIdSuffix = ".test"
+                manifestPlaceholders["ishaAppLabel"] = "ISHA Test"
+            }
         }
     }
 

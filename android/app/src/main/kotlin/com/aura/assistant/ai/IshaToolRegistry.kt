@@ -209,7 +209,7 @@ object IshaToolRegistry {
         // 1b. Caller Identification & Number Lookup
         toolsArray.add(createFunction(
             name = "identify_caller",
-            desc = "Identify an unknown phone number, caller, spammer, telemarketer, or business using Truecaller database, Tellows spam registry, and Indian Telecom Circle lookup. ALWAYS call when the user asks 'ye number kiska hai', 'identify this number', 'spam check karo', 'ye call kiski thi', 'is this number spam'.",
+            desc = "Look up the listed name and source for a phone number. Use directory status to explain missing names. Distinguish number-series metadata from current operator. SIM registration address and KYC owner are unavailable.",
             params = mapOf("phone_number" to "string"),
             required = listOf("phone_number"),
             paramDescriptions = mapOf(
@@ -498,6 +498,13 @@ object IshaToolRegistry {
 
         // 18. Permanent Memory Vault: Recall Memory
         toolsArray.add(createFunction(
+            name = "forget_fact",
+            desc = "Remove one saved personal fact when explicitly requested. Use its exact saved key; this does not delete chat history.",
+            params = mapOf("key" to "string"),
+            required = listOf("key")
+        ))
+
+        toolsArray.add(createFunction(
             name = "recall_memory",
             desc = "Retrieve previously remembered personal facts or stored user details from the permanent memory vault.",
             params = mapOf("key" to "string"),
@@ -769,6 +776,17 @@ object IshaToolRegistry {
             )
         ))
 
+        // 36b2. Live Weather Forecast
+        toolsArray.add(createFunction(
+            name = "get_weather",
+            desc = "Fetch live real-time weather temperature, condition, humidity, wind speed, rain chance, and forecast for any city or current device location via Open-Meteo and fallback weather feeds. ALWAYS call when user asks about weather, mausam, temperature, or rain.",
+            params = mapOf("location" to "string"),
+            required = emptyList(),
+            paramDescriptions = mapOf(
+                "location" to "City/state name (e.g. 'Lucknow', 'Delhi') or leave empty for current device location"
+            )
+        ))
+
         // 36c. Media Storage Stats
         toolsArray.add(createFunction(
             name = "get_media_storage_stats",
@@ -849,6 +867,52 @@ object IshaToolRegistry {
                 "title" to "Title of the calendar event",
                 "description" to "Optional details or agenda",
                 "location" to "Optional location or venue"
+            )
+        ))
+
+        // 41b. Persistent Local Reminder
+        toolsArray.add(createFunction(
+            name = "create_reminder",
+            desc = "Save a persistent local scheduled reminder/task on the device (survives restarts, supports time follow-ups like '11:55 par kar do' and 'ab kitne baje scheduled hai'). Use for birthday wishes, tasks, and timed reminders.",
+            params = mapOf(
+                "title" to "string",
+                "due_time" to "string",
+                "day_offset" to "integer",
+                "repeat_days" to "integer"
+            ),
+            required = listOf("title", "due_time"),
+            paramDescriptions = mapOf(
+                "title" to "Short clear reminder title (e.g. 'Samar birthday wish')",
+                "due_time" to "Target time in HH:MM or 12-hour format (e.g. '23:50', '11:55 pm', '00:00')",
+                "day_offset" to "Optional days from today (0 = today/next upcoming, 1 = tomorrow)",
+                "repeat_days" to "Optional repeat interval: 0 (once), 1 (daily), or 7 (weekly)"
+            )
+        ))
+
+        // 41c. Persistent Scheduled Message (WhatsApp / SMS)
+        toolsArray.add(createFunction(
+            name = "schedule_message_task",
+            desc = "Schedule a future persistent WhatsApp or SMS message/birthday wish on the device with contact verification and OS pre-flight check. ALWAYS call when user asks to send a WhatsApp/SMS message or wish at a scheduled future time (e.g. 'raat 12 baje Samar ko WhatsApp par birthday wish bhej dena', 'kal subah 8 baje Mom ko SMS bhejna'). Never pretend unattended lockscreen WhatsApp auto-send is guaranteed.",
+            params = mapOf(
+                "contact_name" to "string",
+                "phone_number" to "string",
+                "message" to "string",
+                "channel" to "string",
+                "due_time" to "string",
+                "day_offset" to "integer",
+                "repeat_days" to "integer",
+                "title" to "string"
+            ),
+            required = listOf("message", "due_time"),
+            paramDescriptions = mapOf(
+                "contact_name" to "Recipient contact name (exact or alias like Mom, Samar)",
+                "phone_number" to "Recipient phone number if known directly",
+                "message" to "Exact message text to send at trigger time",
+                "channel" to "'whatsapp' (default) or 'sms'",
+                "due_time" to "Target time (e.g. '00:00', 'midnight', '23:55', '11:55 pm', '08:00')",
+                "day_offset" to "Days from today (0 = upcoming occurrence, 1 = tomorrow)",
+                "repeat_days" to "Repeat interval: 0 (once), 1 (daily), 365 (yearly)",
+                "title" to "Short human-readable schedule title (e.g. 'Samar Birthday Wish')"
             )
         ))
 
@@ -3220,6 +3284,13 @@ object IshaToolRegistry {
                         }
                     }
 
+                    if (clean in setOf("spotify", "spotify app", "com.spotify.music") &&
+                        context.packageManager.getLaunchIntentForPackage("com.spotify.music") == null) {
+                        result.addProperty("status", "not_found")
+                        result.addProperty("message", "Spotify is not installed or cannot be launched on this phone.")
+                        return result
+                    }
+
                     var intent: Intent? = resolveAppIntent(context, appName)
 
                     val searchQ = args.get("query")?.asString ?: args.get("search_query")?.asString ?: ""
@@ -3329,6 +3400,12 @@ object IshaToolRegistry {
                     }
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    args.get("_media_volume_step")?.asInt?.let { step ->
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, step.coerceIn(0, maxMusic), 0)
+                        result.addProperty("status", "success")
+                        result.addProperty("message", "Media volume adjusted.")
+                        return result
+                    }
                     val targetMusic = (maxMusic * (level / 100.0f)).toInt().coerceIn(0, maxMusic)
 
                     am.setStreamVolume(AudioManager.STREAM_MUSIC, targetMusic, AudioManager.FLAG_SHOW_UI)
@@ -3406,7 +3483,6 @@ object IshaToolRegistry {
                 }
 
                 "screen_tap" -> {
-                    wakeAndUnlockIfNeeded(context)
                     val targetText = args.get("target_text")?.asString ?: args.get("target")?.asString ?: ""
                     val x = args.get("x")?.asFloat
                     val y = args.get("y")?.asFloat
@@ -3417,21 +3493,9 @@ object IshaToolRegistry {
                             result.addProperty("status", if (tapped) "success" else "failed")
                             result.addProperty("message", if (tapped) "Screen coordinate ($x, $y) par tap kar diya hai Boss!" else "Tap gesture execute nahi ho paya.")
                         } else if (targetText.isNotBlank()) {
-                            var tapped = a11y.performClickByText(targetText)
-                            if (!tapped) {
-                                val words = targetText.split(" ").filter { it.length > 2 }
-                                for (w in words) {
-                                    if (a11y.performClickByText(w)) {
-                                        tapped = true
-                                        break
-                                    }
-                                }
-                            }
-                            if (!tapped && (targetText.contains("chrome", ignoreCase = true) || targetText.contains("youtube", ignoreCase = true) || targetText.contains("setting", ignoreCase = true) || targetText.contains("whatsapp", ignoreCase = true) || targetText.contains("gallery", ignoreCase = true))) {
-                                return executeTool(context, "open_app", JsonObject().apply { addProperty("app_name", targetText) })
-                            }
+                            val tapped = a11y.performClickByText(targetText)
                             result.addProperty("status", if (tapped) "success" else "not_found")
-                            result.addProperty("message", if (tapped) "Screen par '$targetText' tap kar diya hai Boss!" else "Screen par '$targetText' nahi mila.")
+                            result.addProperty("message", if (tapped) "Tap request '$targetText' ke liye bheji." else "Screen par '$targetText' ka ek clear control nahi mila, ya phone locked hai. Koi tap nahi kiya.")
                         } else {
                             result.addProperty("status", "error")
                             result.addProperty("message", "Target text ya coordinates provide nahi kiye gaye.")
@@ -3549,6 +3613,18 @@ object IshaToolRegistry {
                     } else {
                         result.addProperty("status", "error")
                         result.addProperty("message", "trigger_pattern aur action_instruction dono zaroori hain Boss.")
+                    }
+                }
+
+                "forget_fact" -> {
+                    val key = args.get("key")?.asString.orEmpty()
+                    if (IshaMemoryManager.recallMemory(context, key) == null) {
+                        result.addProperty("status", "not_found")
+                        result.addProperty("message", "No saved fact named '$key'.")
+                    } else {
+                        IshaMemoryManager.forgetFact(context, key)
+                        result.addProperty("status", "success")
+                        result.addProperty("message", "Removed saved fact '$key'.")
                     }
                 }
 
@@ -4044,6 +4120,11 @@ object IshaToolRegistry {
                     result.addProperty("message", newsData.get("message")?.asString ?: "Latest news fetched.")
                 }
 
+                // 36b2. Live Weather
+                "get_weather", "get_weather_info" -> {
+                    executeGetWeather(context, args, result)
+                }
+
                 // 36c. Media Storage Stats (Photos, Videos, Audio Counts)
                 "get_media_storage_stats" -> {
                     try {
@@ -4247,7 +4328,18 @@ object IshaToolRegistry {
                     }
                     context.startActivity(intent)
                     result.addProperty("status", "success")
+                    com.aura.assistant.WakeWordService.scheduleMorningUnlockReminder(context, title, description.ifBlank { "Scheduled event: $title" })
                     result.addProperty("message", "Calendar event \"$title\" schedule karne ke liye page open kar diya hai Boss! 📅")
+                }
+
+                // 41b. Persistent Local Reminder
+                "create_reminder" -> {
+                    executeCreateReminder(context, args, result)
+                }
+
+                // 41c. Persistent Scheduled Message Task
+                "schedule_message_task" -> {
+                    executeScheduleMessageTask(context, args, result)
                 }
 
                 // 42. Send Email
@@ -4531,12 +4623,25 @@ object IshaToolRegistry {
 
                 // 46. Create Quick Note
                 "create_quick_note" -> {
-                    val noteText = args.get("note_text")?.asString ?: ""
-                    val title = args.get("title")?.asString ?: "Note ${System.currentTimeMillis()}"
+                    val noteText = (args.get("note_text")?.asString
+                        ?: args.get("content")?.asString
+                        ?: args.get("text")?.asString
+                        ?: "").trim()
+                    val title = args.get("title")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: "Note ${System.currentTimeMillis()}"
 
-                    AuraMemoryManager.rememberFact(context, "note_$title", noteText)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "Note \"$title\" save kar liya gaya hai Boss! 📝")
+                    if (noteText.isBlank()) {
+                        result.addProperty("status", "error")
+                        result.addProperty("error", "Note content is empty")
+                        result.addProperty("message", "Note save karne ke liye content likhna zaroori hai Boss.")
+                    } else {
+                        AuraMemoryManager.rememberFact(context, "note_$title", noteText)
+                        result.addProperty("status", "success")
+                        result.addProperty("title", title)
+                        result.addProperty("note_key", "note_$title")
+                        result.addProperty("note_text", noteText)
+                        result.addProperty("message", "Note \"$title\" save kar liya gaya hai Boss! 📝")
+                    }
                 }
 
                 // 47. Read Status Bar Notifications
@@ -4611,36 +4716,9 @@ object IshaToolRegistry {
                             result.addProperty("status", if (tapped) "success" else "failed")
                             result.addProperty("message", if (tapped) "Screen coordinate ($x, $y) par tap kar diya hai Boss!" else "Tap gesture execute nahi ho paya.")
                         } else if (target.isNotBlank()) {
-                            var tapped = a11y.performClickByText(target)
-                            if (!tapped) {
-                                val expandedHints = when (target.trim()) {
-                                    "+" -> listOf("add", "plus", "new", "create", "fab")
-                                    "-", "−" -> listOf("minus", "subtract", "del", "delete")
-                                    "x", "X", "*", "×" -> listOf("multiply", "close", "clear")
-                                    "=" -> listOf("equals", "equal", "result")
-                                    else -> emptyList()
-                                }
-                                for (eh in expandedHints) {
-                                    if (a11y.performClickByText(eh)) {
-                                        tapped = true
-                                        break
-                                    }
-                                }
-                            }
-                            if (!tapped) {
-                                val words = target.split(" ").filter { it.length > 2 }
-                                for (w in words) {
-                                    if (a11y.performClickByText(w)) {
-                                        tapped = true
-                                        break
-                                    }
-                                }
-                            }
-                            if (!tapped && (target.contains("chrome", ignoreCase = true) || target.contains("youtube", ignoreCase = true) || target.contains("setting", ignoreCase = true) || target.contains("whatsapp", ignoreCase = true) || target.contains("gallery", ignoreCase = true))) {
-                                return executeTool(context, "open_app", JsonObject().apply { addProperty("app_name", target) })
-                            }
+                            val tapped = a11y.performClickByText(target)
                             result.addProperty("status", if (tapped) "success" else "failed")
-                            result.addProperty("message", if (tapped) "Screen par \"$target\" tap kar diya hai Boss!" else "Screen par \"$target\" nahi mila.")
+                            result.addProperty("message", if (tapped) "Tap request '$target' ke liye bheji." else "Exact unique control nahi mila, ya phone locked hai. Koi tap nahi kiya.")
                         } else {
                             result.addProperty("status", "error")
                             result.addProperty("error", "Target blank and no coordinates provided.")
@@ -5429,7 +5507,7 @@ object IshaToolRegistry {
             lower in listOf("search", "google_search", "internet_search", "web_search", "search_web", "search_google", "bing_search", "duckduckgo_search", "search_internet") -> "search_internet"
 
             // Weather
-            lower in listOf("weather", "get_weather", "check_weather", "forecast", "current_weather", "weather_info") -> "get_weather_info"
+            lower in listOf("weather", "get_weather", "check_weather", "forecast", "current_weather", "weather_info", "get_weather_info") -> "get_weather"
 
             // App Launch
             lower in listOf("launch_app", "start_app", "open", "open_application", "launch", "open_app") -> "open_app"
@@ -5528,11 +5606,10 @@ object IshaToolRegistry {
             if (!args.has("state")) args.addProperty("state", "on")
         }
 
-        // 2. Weather mapping:
-        if (normName == "get_weather_info") {
-            val loc = extractString(args, "location", "city", "place", "query", "q").ifBlank { "today" }
-            args.addProperty("query", "current weather $loc")
-            return Pair("search_internet", args)
+        // 2. Weather location normalization:
+        if (normName == "get_weather" && (!args.has("location") || args.get("location").asString.isBlank())) {
+            val loc = extractString(args, "city", "place", "query", "q")
+            if (loc.isNotBlank()) args.addProperty("location", loc)
         }
 
         // 3. Search query normalization:
@@ -5811,23 +5888,37 @@ object IshaToolRegistry {
         return exact.ifEmpty { candidates }.distinctBy { it.number.filter(Char::isDigit) }
     }
 
+    fun resolveContactCandidates(context: Context, query: String): List<ContactMatch> =
+        localContactCandidates(context, query)
+
     fun resolveContactDetails(context: Context, query: String): ContactMatch? =
         localContactCandidates(context, query).singleOrNull()
 
     fun bindLocalRecipient(context: Context, tool: String, args: JsonObject): JsonObject? {
-        if (tool !in setOf("make_call", "send_sms", "send_whatsapp", "send_whatsapp_media")) return null
-        val query = listOf("contact_name", "contact", "name", "phone_number")
-            .mapNotNull { args.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asString }
+        if (tool !in setOf("make_call", "send_sms", "send_whatsapp", "send_whatsapp_media", "schedule_message_task")) return null
+        val rawName = listOf("contact_name", "contact", "name", "recipient_label")
+            .mapNotNull { args.get(it)?.takeIf { v -> v.isJsonPrimitive }?.asString?.trim() }
             .firstOrNull(String::isNotBlank).orEmpty()
+        val explicitPhoneRaw = args.get("phone_number")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val explicitDigits = explicitPhoneRaw.filter { it.isDigit() || it == '+' }
+        val explicitPhoneMatch = if (explicitPhoneRaw.matches(Regex("""\+?[\d ()-]+""")) &&
+            explicitDigits.filter(Char::isDigit).length in 7..15
+        ) {
+            ContactMatch(explicitDigits, rawName.ifBlank { explicitPhoneRaw })
+        } else null
+
+        val query = rawName.ifBlank { explicitPhoneRaw }
         if (tool == "send_whatsapp" && query.equals("Meta AI", true)) return null
-        val matches = localContactCandidates(context, query)
+        val matches = if (explicitPhoneMatch != null) listOf(explicitPhoneMatch) else localContactCandidates(context, query)
         val match = matches.singleOrNull()
         if (match == null) {
             val options = matches.take(5).joinToString(", ") { "${it.displayName} (…${it.number.takeLast(4)})" }
+            val clarifyText = if (options.isBlank()) "Kiska number use karun? Poora naam ya number batao."
+                else "Kaunsa contact? $options. Poora naam ya number batao."
             return JsonObject().apply {
                 addProperty("status", "needs_clarification")
-                addProperty("message", if (options.isBlank()) "Kiska number use karun? Poora naam ya number batao."
-                    else "Kaunsa contact? $options. Poora naam ya number batao.")
+                addProperty("message", clarifyText)
+                addProperty("_task_guidance", "CRITICAL: Do NOT say sent, scheduled, or done. Ask Boss directly: \"$clarifyText\"")
             }
         }
         args.addProperty("phone_number", match.number)
@@ -7497,52 +7588,40 @@ object IshaToolRegistry {
     }
 
     private suspend fun executeIdentifyCaller(context: Context, args: JsonObject, result: JsonObject) {
-        val number = args.get("phone_number")?.asString ?: ""
+        val number = args.get("phone_number")?.asString?.trim()?.takeIf { it.isNotBlank() }
+            ?: IshaCallerLookupEngine.lastQueriedNumber.orEmpty()
         if (number.isBlank()) {
             result.addProperty("status", "error")
             result.addProperty("message", "No phone number provided")
             return
         }
-        val identity = IshaCallerLookupEngine.identifyCaller(context, number)
-        result.addProperty("status", "success")
-        result.addProperty("number", identity.formattedDisplay)
-        result.addProperty("clean_number", identity.cleanDigits)
+        val identity = IshaCallerLookupEngine.identifyCaller(context, number, manualLookup = true)
+        result.addProperty("status", if (identity.status == "invalid") "error" else "success")
+        result.addProperty("lookup_status", identity.status)
+        result.addProperty("number", identity.number)
+        result.addProperty("clean_number", identity.number.filter(Char::isDigit))
         result.addProperty("source", identity.source)
-        result.addProperty("is_spam", identity.isSpam)
-        result.addProperty("spam_risk", identity.spamRisk)
-        if (identity.spamCategory != null) {
-            result.addProperty("spam_category", identity.spamCategory)
-        }
-        if (identity.businessName != null) {
-            result.addProperty("business_name", identity.businessName)
-        }
-        if (identity.displayName != null) {
-            result.addProperty("name", identity.displayName)
-        }
-        if (identity.operatorAndCircle != null) {
-            result.addProperty("operator_and_circle", identity.operatorAndCircle)
-        }
-        result.addProperty("details", identity.details)
-        result.addProperty("recommendation", identity.recommendation)
+        identity.name?.let { result.addProperty("name", it) }
+        identity.reportedCarrier?.let { result.addProperty("listed_operator", it) }
+        identity.currentOperator?.let { result.addProperty("current_operator", it) }
+        identity.allottedOperator?.let { result.addProperty("allotted_operator", it) }
+        identity.telecomCircle?.let { result.addProperty("telecom_circle", it) }
+        identity.businessCategory?.let { result.addProperty("category", it) }
+        identity.webClueSummary?.let { result.addProperty("web_clues", it) }
+        if (identity.isTelemarketer) result.addProperty("is_telemarketer", true)
+        identity.spamReported?.let { result.addProperty("is_spam", it) }
+        result.addProperty("message", identity.summary())
+    }
 
-        val summaryMsg = buildString {
-            if (identity.isSpam) {
-                append("⚠️ SPAM ALERT: ${identity.formattedDisplay} is reported as ${identity.spamCategory ?: "Spam"} (Risk: ${identity.spamRisk}). ")
-                if (identity.operatorAndCircle != null) append("Network: ${identity.operatorAndCircle}. ")
-                append(identity.details).append(" ")
-                append("Recommendation: ${identity.recommendation}")
-            } else if (identity.displayName != null) {
-                append("Caller Identified: ${identity.displayName} (${identity.formattedDisplay}). ")
-                if (identity.operatorAndCircle != null) append("Network: ${identity.operatorAndCircle}. ")
-                append(identity.details).append(" ")
-                append(identity.recommendation)
-            } else {
-                append("Number Profile: ${identity.formattedDisplay} (${identity.operatorAndCircle ?: "Indian Network"}). ")
-                append(identity.details).append(" ")
-                append(identity.recommendation)
-            }
-        }
-        result.addProperty("message", summaryMsg)
+    private suspend fun executeGetWeather(context: Context, args: JsonObject, result: JsonObject) {
+        val location = args.get("location")?.asString
+            ?: args.get("city")?.asString
+            ?: args.get("query")?.asString
+        val report = IshaWeatherEngine.getLiveWeather(context, location)
+        result.addProperty("status", "success")
+        result.addProperty("verified", !report.contains("unreachable", ignoreCase = true))
+        result.addProperty("location", location ?: "current location")
+        result.addProperty("message", report)
     }
 
     private suspend fun executeCrossAppWorkflow(context: Context, args: JsonObject, result: JsonObject) {
@@ -7684,30 +7763,48 @@ object IshaToolRegistry {
         try {
             val fileName = args.get("file_name")?.asString?.trim() ?: "generated_file.html"
             val content = args.get("content")?.asString ?: ""
+            val requestedDir = args.get("directory")?.asString?.trim()?.lowercase().orEmpty()
             val openAfterWrite = if (args.has("open_after_write")) args.get("open_after_write").asBoolean else true
             val targetApp = args.get("target_app")?.asString?.trim() ?: "chrome"
 
-            // Determine destination directory (Prefer standard public Downloads folder)
-            val targetDir: File = try {
-                val pubDownload = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (pubDownload.exists() || pubDownload.mkdirs()) {
-                    pubDownload
-                } else {
-                    context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
-                }
-            } catch (_: Exception) {
+            val docsFallback: () -> File = {
                 context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
             }
+            val targetDir: File = try {
+                when (requestedDir) {
+                    "documents", "document", "docs" -> {
+                        val pubDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                        if ((pubDocs.exists() || pubDocs.mkdirs()) && pubDocs.canWrite()) {
+                            pubDocs
+                        } else {
+                            docsFallback().apply { mkdirs() }
+                        }
+                    }
+                    "files", "internal", "private" -> context.filesDir.apply { mkdirs() }
+                    else -> {
+                        val pubDownload = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        if ((pubDownload.exists() || pubDownload.mkdirs()) && pubDownload.canWrite()) {
+                            pubDownload
+                        } else {
+                            docsFallback().apply { mkdirs() }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                docsFallback()
+            }
 
-            val targetFile = File(targetDir, fileName)
+            val safeFileName = File(fileName).name.ifBlank { "generated_file.html" }
+            val targetFile = File(targetDir, safeFileName)
             targetFile.writeText(content, Charsets.UTF_8)
             Log.i(TAG, "Saved local file: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
 
             result.addProperty("status", "success")
             result.addProperty("file_path", targetFile.absolutePath)
+            result.addProperty("saved_folder", targetDir.absolutePath)
             result.addProperty("file_name", targetFile.name)
             result.addProperty("file_size_bytes", targetFile.length())
-            result.addProperty("message", "File '${targetFile.name}' created successfully at ${targetFile.absolutePath}")
+            result.addProperty("message", "File '${targetFile.name}' saved at ${targetFile.absolutePath}")
 
             if (openAfterWrite) {
                 val opened = launchLocalFile(context, targetFile, targetApp)
@@ -7736,17 +7833,13 @@ object IshaToolRegistry {
 
             var targetFile = File(pathOrName)
             if (!targetFile.exists()) {
-                // Try Downloads folder
-                val dlFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), pathOrName)
-                if (dlFile.exists()) {
-                    targetFile = dlFile
-                } else {
-                    // Try Documents folder
-                    val docFile = File(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS), pathOrName)
-                    if (docFile.exists()) {
-                        targetFile = docFile
-                    }
-                }
+                val candidates = listOfNotNull(
+                    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), pathOrName),
+                    File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), pathOrName),
+                    context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, pathOrName) },
+                    File(context.filesDir, pathOrName)
+                )
+                candidates.firstOrNull { it.exists() }?.let { targetFile = it }
             }
 
             if (!targetFile.exists()) {
@@ -8222,7 +8315,6 @@ object IshaToolRegistry {
     }
 
     private suspend fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {
-        wakeAndUnlockIfNeeded(context)
         val text = args.get("text")?.asString
             ?: args.get("message")?.asString
             ?: ""
@@ -8275,8 +8367,8 @@ object IshaToolRegistry {
 
             if (a11y != null) {
                 a11y.armWhatsappTypeMessage(text)
-                result.addProperty("status", "success")
-                result.addProperty("message", "WhatsApp par \"$text\" type kar diya hai Boss! Keyboard open hai, aap review karke bhej sakte hain. ✍️")
+                result.addProperty("status", "in_progress")
+                result.addProperty("message", "WhatsApp mein typing request bheji. Field ka result abhi confirm nahi hua.")
             } else {
                 result.addProperty("status", "partial")
                 result.addProperty("message", "WhatsApp open kar diya hai Boss. Typing ke liye Accessibility Service enable karein.")
@@ -8288,9 +8380,8 @@ object IshaToolRegistry {
                     result.addProperty("status", "success")
                     result.addProperty("message", "Screen par \"$text\" type kar diya hai Boss! ✍️")
                 } else {
-                    a11y.armWhatsappTypeMessage(text)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "\"$text\" type kar diya hai Boss! ✍️")
+                    result.addProperty("status", "blocked")
+                    result.addProperty("message", "Phone unlock karein aur ek clear editable field select karein. Text type nahi kiya.")
                 }
             } else {
                 result.addProperty("status", "error")
@@ -8589,6 +8680,147 @@ object IshaToolRegistry {
             result.addProperty("status", "error")
             result.addProperty("error", e.message ?: "Failed to generate JARVIS status briefing")
         }
+    }
+
+    private fun executeCreateReminder(context: Context, args: JsonObject, result: JsonObject) {
+        val title = args.get("title")?.asString?.trim().orEmpty()
+        val dueTimeRaw = args.get("due_time")?.asString?.trim().orEmpty()
+        val dayOffset = (args.get("day_offset")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0).coerceIn(0, 365)
+        val repeatDays = args.get("repeat_days")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it in setOf(0, 1, 7) } ?: 0
+
+        if (title.isBlank()) {
+            result.addProperty("status", "error")
+            result.addProperty("message", "Reminder title empty hai.")
+            return
+        }
+
+        val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(am|pm)?\b""", RegexOption.IGNORE_CASE)
+            .find(dueTimeRaw)
+        if (clockMatch == null) {
+            result.addProperty("status", "error")
+            result.addProperty("message", "Valid due_time (jaise '23:50' ya '11:55 pm') chahiye.")
+            return
+        }
+
+        val rawHour = clockMatch.groupValues[1].toInt()
+        val minute = clockMatch.groupValues[2].toIntOrNull() ?: 0
+        val period = clockMatch.groupValues[3].lowercase()
+        val hour24 = when (period) {
+            "am" -> rawHour % 12
+            "pm" -> (rawHour % 12) + 12
+            else -> rawHour
+        }
+
+        val dueMillis = com.aura.assistant.autonomy.LocalReminders.computeFutureDueMillis(hour24, minute, dayOffset)
+        val item = com.aura.assistant.autonomy.LocalReminder(
+            title = title,
+            due = dueMillis,
+            repeatDays = repeatDays
+        )
+        com.aura.assistant.autonomy.LocalReminders.save(context, item)
+        val formatted = java.text.SimpleDateFormat("dd MMM, HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(dueMillis))
+
+        result.addProperty("status", "success")
+        result.addProperty("reminder_id", item.id)
+        result.addProperty("title", item.title)
+        result.addProperty("due_ms", dueMillis)
+        result.addProperty("formatted_time", formatted)
+        result.addProperty("message", "Reminder saved: ${item.title} ($formatted)")
+    }
+
+    private fun executeScheduleMessageTask(context: Context, args: JsonObject, result: JsonObject) {
+        val rawContact = listOf("recipient_label", "contact_name", "contact", "name", "phone_number")
+            .mapNotNull { args.get(it)?.takeIf { v -> v.isJsonPrimitive && !v.isJsonNull }?.asString?.trim() }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+        var resolvedNumber = args.get("phone_number")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString?.trim().orEmpty()
+        var resolvedName = args.get("recipient_label")?.takeIf { it.isJsonPrimitive && !it.isJsonNull }?.asString?.trim().orEmpty()
+
+        if (resolvedNumber.isBlank()) {
+            val matches = localContactCandidates(context, rawContact)
+            when {
+                matches.size > 1 -> {
+                    val opts = matches.take(5).joinToString(", ") { "${it.displayName} (…${it.number.takeLast(4)})" }
+                    result.addProperty("status", "needs_clarification")
+                    result.addProperty("message", "Kaunsa contact schedule karna hai? $opts. Poora naam ya number batayein.")
+                    return
+                }
+                matches.isEmpty() -> {
+                    result.addProperty("status", "needs_clarification")
+                    result.addProperty("message", "Kisko message schedule karna hai? Poora naam ya phone number batayein Boss.")
+                    return
+                }
+                else -> {
+                    resolvedNumber = matches.single().number
+                    resolvedName = matches.single().displayName
+                }
+            }
+        }
+        if (resolvedName.isBlank()) resolvedName = rawContact.ifBlank { resolvedNumber }
+
+        val messageText = (args.get("message")?.asString ?: args.get("text")?.asString ?: args.get("body")?.asString ?: "").trim()
+        if (messageText.isBlank()) {
+            result.addProperty("status", "error")
+            result.addProperty("message", "Schedule karne ke liye message text empty hai Boss.")
+            return
+        }
+
+        val dueTimeRaw = (args.get("due_time")?.asString ?: args.get("scheduled_at")?.asString ?: args.get("time")?.asString ?: "").trim()
+        val dayOffset = (args.get("day_offset")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0).coerceIn(0, 365)
+        val repeatDays = (args.get("repeat_days")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0).takeIf { it in setOf(0, 1, 7, 365) } ?: 0
+        val dueMillis = com.aura.assistant.autonomy.ScheduledActions.parseDueMillis(dueTimeRaw, dayOffset)
+        if (dueMillis == null) {
+            result.addProperty("status", "error")
+            result.addProperty("message", "Valid schedule time (jaise '00:00', 'midnight', ya '11:55 pm') batayein Boss.")
+            return
+        }
+
+        val channelRaw = args.get("channel")?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val channel = if (channelRaw == "sms") {
+            com.aura.assistant.autonomy.ScheduledChannel.SMS
+        } else {
+            com.aura.assistant.autonomy.ScheduledChannel.WHATSAPP
+        }
+
+        val title = args.get("title")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "$resolvedName ${channel.name.lowercase().replaceFirstChar { it.uppercase() }} message"
+
+        val preflight = com.aura.assistant.autonomy.ScheduledActions.inspectPreflight(context, channel)
+        val saved = com.aura.assistant.autonomy.ScheduledActions.save(
+            context,
+            com.aura.assistant.autonomy.ScheduledAction(
+                title = title,
+                channel = channel,
+                recipientQuery = rawContact.ifBlank { resolvedName },
+                resolvedName = resolvedName,
+                phoneNumber = resolvedNumber,
+                messageText = messageText,
+                dueMillis = dueMillis,
+                repeatDays = repeatDays,
+                lastStatusReason = if (preflight.ready) "Pre-flight passed" else preflight.blockers.joinToString("; ")
+            )
+        )
+
+        val formatted = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(dueMillis))
+        val blockerNote = if (preflight.blockers.isNotEmpty()) {
+            " Pre-flight warning: ${preflight.blockers.joinToString("; ")}."
+        } else {
+            ""
+        }
+
+        result.addProperty("status", "success")
+        result.addProperty("task_id", saved.id)
+        result.addProperty("resolved_name", saved.resolvedName)
+        result.addProperty("channel", saved.channel.name)
+        result.addProperty("due_ms", saved.dueMillis)
+        result.addProperty("formatted_time", formatted)
+        result.addProperty("preflight_ready", preflight.ready)
+        result.addProperty("preflight_blockers", preflight.blockers.joinToString("; "))
+        result.addProperty(
+            "message",
+            "${saved.channel.name} message scheduled for ${saved.resolvedName} at $formatted: \"${saved.messageText}\".$blockerNote ${preflight.lockscreenCaveat}"
+        )
     }
 }
 

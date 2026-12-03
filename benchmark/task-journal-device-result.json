@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-01",
+  "device": "Samsung SM-A146B",
+  "android": "15",
+  "package": "com.isha.assistant.test",
+  "prompt": "battery kitni hai aur time batao",
+  "text_compound": {
+    "result": "pass",
+    "steps": [
+      "get_battery_status",
+      "get_current_time"
+    ],
+    "both_runtime_verified": true,
+    "battery_independent_readback": 90,
+    "tasks_screen": "Both results and Verified status observed"
+  },
+  "completed_task_restart": {
+    "result": "pass",
+    "same_ids_and_payloads": true,
+    "rows_before": 1,
+    "rows_after": 1
+  },
+  "not_yet_physically_verified": [
+    "Microphone/voice path",
+    "Accessibility screen-action guards; service not enabled",
+    "Interrupted in-flight action recovery",
+    "Account switch isolation"
+  ],
+  "not_implemented_in_this_change": [
+    "Scheduled social posting",
+    "Universal multi-app screen agent"
+  ],
+  "final_build_journal_readback": "pass; both original steps remain FINISHED and verified; one row",
+  "tasks_screen_after_restart": "pass before final startup-prompt fix; original results visible",
+  "final_build_tasks_screen_recheck": "stopped when another app was foreground; no tap performed on that app",
+  "battery_exemption_prompt_fix": "pass; final cold start reached composer without repeated battery dialog",
+  "unit_tests": {
+    "tests": 35,
+    "failures": 0,
+    "errors": 0,
+    "durable_task_tests": 8,
+    "simulated_concurrent_resumes": 100,
+    "simulated_compound_planner_runs": 600
+  },
+  "apk_sha256": "010030cc05ec1e72ec087271425590dd304b1ccd6cf0707ffcd55e8bdaad8979"
+}

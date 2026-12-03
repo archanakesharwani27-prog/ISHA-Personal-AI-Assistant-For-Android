@@ -1,5 +1,6 @@
 package com.aura.assistant.ui.contract
 
+import com.aura.assistant.data.ConversationContext
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -21,6 +22,14 @@ import com.aura.assistant.data.ChatMessage
 import com.aura.assistant.data.ChatSession
 import com.aura.assistant.data.MessageRole
 import android.content.ContentResolver
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -34,6 +43,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -104,9 +116,20 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     private val _isVoiceModeActive = MutableStateFlow(false)
     val isVoiceModeActive: StateFlow<Boolean> = _isVoiceModeActive.asStateFlow()
 
-    val voiceState: StateFlow<AuraLiveState> = liveClient.liveState
-    val liveTranscript: StateFlow<String> = liveClient.transcriptFlow
-    val audioAmplitude: StateFlow<Float> = liveClient.amplitudeFlow
+    private val _offlineVoiceState = MutableStateFlow<AuraLiveState?>(null)
+    private val _offlineVoiceTranscript = MutableStateFlow<String?>(null)
+    private val _offlineVoiceAmplitude = MutableStateFlow<Float?>(null)
+    private var offlineRecognizer: SpeechRecognizer? = null
+
+    val voiceState: StateFlow<AuraLiveState> = combine(liveClient.liveState, _offlineVoiceState) { live, offline ->
+        offline ?: live
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, AuraLiveState.IDLE)
+    val liveTranscript: StateFlow<String> = combine(liveClient.transcriptFlow, _offlineVoiceTranscript) { live, offline ->
+        offline ?: live
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    val audioAmplitude: StateFlow<Float> = combine(liveClient.amplitudeFlow, _offlineVoiceAmplitude) { live, offline ->
+        offline ?: live
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0f)
 
     // ── Voice Language Preference ("hinglish", "hindi", "english") ────────────
     private val _voiceLanguage = MutableStateFlow(
@@ -228,6 +251,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                     val promptTitle = if (userTextClean.isNotBlank() && userTextClean != "Spoken query") userTextClean else "Voice Conversation"
                     val autoTitle = if (promptTitle.length > 28) promptTitle.take(25) + "..." else promptTitle
                     val newSess = repository.createSession(autoTitle)
+                    repository.setActiveChat(newSess.id)
                     _activeSessionId.value = newSess.id
                     _sessions.value = repository.getAllSessions()
                     newSess.id
@@ -239,7 +263,8 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                     ChatMessage(
                         sessionId = currentSessionId,
                         role = MessageRole.USER,
-                        text = finalUserMsgText
+                        text = finalUserMsgText,
+                        titleChoice = ConversationContext.prepare(currentSessionId, _chatMessages.value, finalUserMsgText).selection
                     )
                 )
                 if (asstTextClean.isNotBlank()) {
@@ -263,14 +288,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 }
 
                 // Synchronize rolling chat context back to liveClient so reconnects retain 100% context
-                val recentTurns = updated.filter { it.text.isNotBlank() && !it.isStreaming }.takeLast(25)
-                if (recentTurns.isNotEmpty()) {
-                    val historySnippet = recentTurns.joinToString("\n") { msg ->
-                        val role = if (msg.role == MessageRole.USER) "Boss" else "Isha"
-                        "$role: ${msg.text.take(180)}"
-                    }
-                    liveClient.recentChatContext = historySnippet
-                }
+                liveClient.setSessionHistory(ConversationContext.prepare(currentSessionId, updated, "").voiceText())
 
                 // Auto-title if session title is generic
                 val session = _sessions.value.find { it.id == currentSessionId }
@@ -350,9 +368,10 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         synchronized(pendingCommandQueue) { pendingCommandQueue.clear() }
         textPrepJob?.cancel()
         chatService.cancelCurrentGeneration()
+        chatService.resetChatContext()
         _isGenerating.value = false
         stopVoiceMode()
-        liveClient.recentChatContext = ""
+        liveClient.setSessionHistory("")
         com.aura.assistant.ai.IshaVoiceContextBridge.clear()
         AuraMemoryManager.lastAction = null
         AuraMemoryManager.lastToggleAction = null
@@ -371,27 +390,30 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
             val remaining = repository.getAllSessions()
-            val previousMessages = remaining.take(3).asReversed().flatMap { session ->
-                repository.getMessages(session.id).takeLast(60)
-            }
+            val restoreId = repository.activeChat().takeIf { id -> remaining.any { it.id == id } }.orEmpty()
+            val restored = if (restoreId.isEmpty()) emptyList() else repository.getMessages(restoreId)
             withContext(Dispatchers.Main) {
                 if (owner != repository.getCurrentUserId()) return@withContext
-                com.aura.assistant.ai.IshaVoiceContextBridge.restoreEarlier(previousMessages)
                 _sessions.value = remaining
+                if (_activeSessionId.value.isBlank() && repository.activeChat() == restoreId) {
+                    _activeSessionId.value = restoreId
+                    _chatMessages.value = restored
+                    com.aura.assistant.ai.IshaVoiceContextBridge.restoreEarlier(restored)
+                }
             }
-            if (owner != repository.getCurrentUserId()) return@launch
-            // Fresh screen on cold launch (ChatGPT / Gemini style): clean screen, no auto-load of old chat
-            _activeSessionId.value = ""
-            _chatMessages.value = emptyList()
         }
     }
 
     // ── Chat Session Management ────────────────────────────────────────────────
 
     fun createNewChat() {
+        if (_isVoiceModeActive.value) stopVoiceMode()
         synchronized(pendingCommandQueue) { pendingCommandQueue.clear() }
         viewModelScope.launch(Dispatchers.IO) {
             stopGeneration()
+            chatService.resetChatContext()
+            repository.setActiveChat("")
+            com.aura.assistant.ai.IshaVoiceContextBridge.clear()
             // Fresh screen for new chat: lazy creation, do not insert into SQLite until first prompt sent
             _activeSessionId.value = ""
             _chatMessages.value = emptyList()
@@ -399,8 +421,12 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun selectSession(sessionId: String) {
+        if (_isVoiceModeActive.value) stopVoiceMode()
         viewModelScope.launch(Dispatchers.IO) {
             stopGeneration()
+            chatService.resetChatContext()
+            repository.setActiveChat(sessionId)
+            com.aura.assistant.ai.IshaVoiceContextBridge.clear()
             _activeSessionId.value = sessionId
             _chatMessages.value = repository.getMessages(sessionId)
         }
@@ -586,6 +612,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
             "set_volume" -> "Volume adjust ho raha hai..."
             "set_brightness" -> "Brightness adjust ho rahi hai..."
             "create_alarm", "set_alarm" -> "Alarm set kiya ja raha hai..."
+            "schedule_message_task" -> "Scheduled message save kiya ja raha hai..."
             "set_timer" -> "Timer lagaya ja raha hai..."
             "toggle_wifi" -> "Wi-Fi toggle ho raha hai..."
             "toggle_bluetooth" -> "Bluetooth toggle ho raha hai..."
@@ -618,6 +645,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 if (trimmed.length > 28) trimmed.take(25) + "..." else trimmed
             } else "New Chat"
             val newSess = repository.createSession(autoTitle)
+            repository.setActiveChat(newSess.id)
             _activeSessionId.value = newSess.id
             _sessions.value = repository.getAllSessions()
             newSess.id
@@ -671,9 +699,17 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
                 // Cross-session context search if user asks about past conversations or memory
                 val lowerPrompt = trimmed.lowercase()
-                if (lowerPrompt.contains("pichhli") || lowerPrompt.contains("pehle") || lowerPrompt.contains("kal") ||
-                    lowerPrompt.contains("bataya tha") || lowerPrompt.contains("past") || lowerPrompt.contains("yaad hai")) {
-                    val pastSnippets = repository.searchPastConversations(trimmed)
+                val crossChatTriggers = listOf(
+                    "pichhli chat", "pichli chat", "pichhli baar", "pichli baar", "previous chat",
+                    "past conversation", "purani chat", "pehle baat", "pehle wali chat",
+                    "doosri chat", "dusri chat", "last chat", "earlier chat",
+                    "kya decide hua tha", "maine pehle bataya", "maine last time", "yaad hai pichli"
+                )
+                if (crossChatTriggers.any(lowerPrompt::contains)) {
+                    val pastSnippets = repository.searchPastConversations(
+                        query = trimmed,
+                        excludeSessionId = currentSessionId
+                    )
                     if (pastSnippets.isNotEmpty()) {
                         val pastContext = pastSnippets.joinToString("\n")
                         promptToSend = "$promptToSend\n\n[Relevant Past Conversation Context]:\n$pastContext"
@@ -731,9 +767,20 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
 
+                val contextPlan = ConversationContext.prepare(currentSessionId, previousHistory, promptToSend)
+                userMsg.titleChoice = contextPlan.selection
+                if (contextPlan.notes.isNotBlank()) {
+                    promptToSend += "\n\n[Decisions from this chat]\n" + contextPlan.notes
+                }
+
                 // ⚡ Tier 0: Zero-Latency On-Device Reflex Engine (non-blocking suspend execution off Main thread)
                 if (attached == null && trimmed.isNotBlank()) {
-                    val reflex = com.aura.assistant.brain.OfflineReflexEngine.tryExecute(getApplication(), trimmed)
+                    val reflex = contextPlan.answer?.let {
+                        com.aura.assistant.brain.OfflineReflexResult("conversation_context", it, true)
+                    } ?: com.aura.assistant.autonomy.ReminderFollowup.answer(
+                        getApplication(), currentSessionId, previousHistory, trimmed)?.let {
+                        com.aura.assistant.brain.OfflineReflexResult("reminder_followup", it.text, true, it.id)
+                    } ?: com.aura.assistant.brain.OfflineReflexEngine.tryExecute(getApplication(), trimmed)
                     if (reflex != null) {
                         withContext(Dispatchers.Main) {
                             executeOfflineReflexTurn(currentSessionId, reflex)
@@ -759,7 +806,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
                 // 3. Initiate Stream with history prior to current prompt
                 chatService.sendChatStream(
-                    history = previousHistory,
+                    history = contextPlan.history,
                     newPrompt = promptToSend,
                     imageBytes = attached?.bytes ?: autoScreenCaptureBytes,
                     callback = object : ChatStreamCallback {
@@ -927,21 +974,119 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
     // ── Voice Mode Controls ────────────────────────────────────────────────────
 
+    private fun isNetworkConnected(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun stopOfflineRecognizer() {
+        _offlineVoiceState.value = null
+        _offlineVoiceTranscript.value = null
+        _offlineVoiceAmplitude.value = null
+        val rec = offlineRecognizer ?: return
+        offlineRecognizer = null
+        viewModelScope.launch(Dispatchers.Main) {
+            try {
+                rec.cancel()
+                rec.destroy()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun startOfflineVoiceFallback() {
+        val app = getApplication<Application>()
+        val hasMic = ContextCompat.checkSelfPermission(
+            app, android.Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic || !SpeechRecognizer.isRecognitionAvailable(app)) {
+            stopOfflineRecognizer()
+            _offlineVoiceState.value = AuraLiveState.ERROR
+            _offlineVoiceTranscript.value = "Offline voice unavailable — text command type karein."
+            return
+        }
+        viewModelScope.launch(Dispatchers.Main) {
+            try {
+                offlineRecognizer?.destroy()
+                val rec = SpeechRecognizer.createSpeechRecognizer(app)
+                offlineRecognizer = rec
+                _offlineVoiceState.value = AuraLiveState.LISTENING
+                _offlineVoiceTranscript.value = "Offline Mode • Boliye Boss..."
+                _offlineVoiceAmplitude.value = 0.2f
+
+                rec.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        _offlineVoiceState.value = AuraLiveState.LISTENING
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        _offlineVoiceAmplitude.value = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1.0f)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        _offlineVoiceState.value = AuraLiveState.THINKING
+                    }
+                    override fun onError(error: Int) {
+                        stopOfflineRecognizer()
+                        _offlineVoiceState.value = AuraLiveState.ERROR
+                        _offlineVoiceTranscript.value = "Offline voice samajh nahi aaya — tap karke dubara bolein."
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        stopOfflineRecognizer()
+                        stopVoiceMode()
+                        if (spoken.isNotBlank()) {
+                            onSendTextMessage(spoken)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim()
+                        if (!partial.isNullOrBlank()) {
+                            _offlineVoiceTranscript.value = partial
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val langTag = when (_voiceLanguage.value) {
+                    "hindi" -> "hi-IN"
+                    else -> "en-IN"
+                }
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                rec.startListening(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Offline voice fallback failed: ${e.message}")
+                stopOfflineRecognizer()
+                _offlineVoiceState.value = AuraLiveState.ERROR
+            }
+        }
+    }
+
+    private fun connectVoiceOrOfflineFallback() {
+        if (isNetworkConnected()) {
+            stopOfflineRecognizer()
+            liveClient.connect()
+        } else {
+            startOfflineVoiceFallback()
+        }
+    }
+
     fun startVoiceMode() {
         _isVoiceModeActive.value = true
 
         // 🔗 Unbroken Context Bridge: Carry recent text conversation turns into Voice Mode
-        val recentMsgs = _chatMessages.value.filter { it.text.isNotBlank() && !it.isStreaming }.takeLast(25)
-        if (recentMsgs.isNotEmpty()) {
-            val historySnippet = recentMsgs.joinToString("\n") { msg ->
-                val role = if (msg.role == MessageRole.USER) "Boss" else "Isha"
-                "$role: ${msg.text.take(160)}"
-            }
-            liveClient.recentChatContext = historySnippet
-            Log.i(TAG, "🔗 Bridged ${recentMsgs.size} recent chat turns into Voice Mode context")
-        } else {
-            liveClient.recentChatContext = ""
-        }
+        liveClient.setSessionHistory(ConversationContext.prepare(_activeSessionId.value, _chatMessages.value, "").voiceText())
 
         val app = getApplication<Application>()
         try {
@@ -953,11 +1098,12 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         // Fast startup: 100ms is sufficient for AudioRecord mic release and binder IPC.
         viewModelScope.launch {
             kotlinx.coroutines.delay(100)
-            liveClient.connect()
+            connectVoiceOrOfflineFallback()
         }
     }
 
     fun stopVoiceMode() {
+        stopOfflineRecognizer()
         stopLiveScreenShare()
         _isVoiceModeActive.value = false
         liveClient.disconnect()
@@ -984,7 +1130,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         liveClient.disconnect()
         viewModelScope.launch {
             kotlinx.coroutines.delay(300)
-            liveClient.connect()
+            connectVoiceOrOfflineFallback()
         }
     }
 
@@ -1232,6 +1378,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
             role = MessageRole.TOOL,
             text = getFriendlyToolLabel(reflex.toolName),
             toolName = reflex.toolName,
+            toolArgs = reflex.referenceId,
             toolResult = if (reflex.success) "success" else "failed",
             isStreaming = false
         )
@@ -1283,6 +1430,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         super.onCleared()
+        stopOfflineRecognizer()
         liveClient.release()
         val app = getApplication<Application>()
         try {

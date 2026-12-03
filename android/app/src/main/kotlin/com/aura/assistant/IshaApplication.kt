@@ -9,8 +9,7 @@ import com.aura.assistant.sync.IshaDeviceRegistry
 
 /**
  * Global Application class for ISHA.
- * Pre-warms TTS, Auth, Device Registry, and Cross-Device Bridge 24/7
- * so incoming calls, wake words, and remote commands execute with 0ms cold-start latency.
+ * Initializes shared services when Android starts this process.
  */
 class IshaApplication : Application() {
 
@@ -26,9 +25,8 @@ class IshaApplication : Application() {
             IshaDeviceRegistry.init(this)
             IshaCrossDeviceBridge.init(this)
 
-            // 3. OEM Compatibility: prevent aggressive battery managers (MIUI, ColorOS, Vivo, Samsung)
-            //    from killing WakeWordService, GeminiLiveClient, and background automations.
-            DeviceCompatibilityHelper.requestIgnoreBatteryOptimization(this)
+            // Battery exemption is an explicit Settings action. Do not reopen Android's
+            // permission prompt on every process start after the user declines it.
             Log.i("IshaApplication", "OEM compat initialized (${DeviceCompatibilityHelper.manufacturer}/${DeviceCompatibilityHelper.model})")
         } catch (e: Exception) {
             Log.e("IshaApplication", "Error during IshaApplication initialization", e)

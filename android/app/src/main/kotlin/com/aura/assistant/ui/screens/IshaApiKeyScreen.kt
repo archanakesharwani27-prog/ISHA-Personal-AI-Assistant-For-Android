@@ -513,6 +513,108 @@ fun IshaApiKeyScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            // ── Groq LPU Ultra-Fast Brain (Optional / Priority #1 Fast LLM) ───
+            var currentGroqKey by remember { mutableStateOf(ApiKeyManager.getGroqKey(context)) }
+            var inputGroqKey by remember { mutableStateOf(currentGroqKey) }
+            val hasGroq = currentGroqKey.isNotBlank() || Secrets.getActiveGroqKey(context).isNotBlank()
+
+            Surface(
+                color = ChatGptCard,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ChatGptBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ChatGptAccentGreen.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = ChatGptAccentGreen,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Groq LPU Fast Brain",
+                                style = AuraTypography.titleMedium.copy(
+                                    color = ChatGptTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            )
+                            Text(
+                                text = if (hasGroq) "⚡ Active (~80ms Llama 3.3)" else "Optional (Fastest primary text brain)",
+                                style = AuraTypography.bodySmall.copy(
+                                    color = if (hasGroq) ChatGptAccentGreen else ChatGptTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = inputGroqKey,
+                        onValueChange = { inputGroqKey = it },
+                        placeholder = { Text("gsk_...", color = ChatGptTextMuted, fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ChatGptAccentGreen,
+                            unfocusedBorderColor = ChatGptBorder,
+                            focusedTextColor = ChatGptTextPrimary,
+                            unfocusedTextColor = ChatGptTextPrimary
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (hasGroq && currentGroqKey.isNotBlank()) {
+                            TextButton(onClick = {
+                                ApiKeyManager.clearGroqKey(context)
+                                currentGroqKey = ""
+                                inputGroqKey = ""
+                                Toast.makeText(context, "Groq key cleared", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Clear", color = ChatGptTextMuted, fontSize = 12.sp)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (inputGroqKey.isNotBlank()) {
+                                    ApiKeyManager.saveGroqKey(context, inputGroqKey.trim())
+                                    currentGroqKey = inputGroqKey.trim()
+                                    Toast.makeText(context, "Groq key saved! ⚡", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ChatGptAccentGreen),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Save Groq Key", fontSize = 12.sp, color = Color.Black)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             // ── OpenRouter Fast Brain (Optional / Pre-Configured) ──────────────
             var currentOpenRouterKey by remember { mutableStateOf(ApiKeyManager.getOpenRouterKey(context)) }
             var inputOpenRouterKey by remember { mutableStateOf(currentOpenRouterKey) }
@@ -608,6 +710,237 @@ fun IshaApiKeyScreen(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Save Fast Key", fontSize = 12.sp, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // ── NVIDIA NIM API Key (Optional) ──────────────────────────────────
+            var currentNvidiaKey by remember { mutableStateOf(ApiKeyManager.getNvidiaKey(context)) }
+            var inputNvidiaKey by remember { mutableStateOf(currentNvidiaKey) }
+            val hasNvidia = currentNvidiaKey.isNotBlank()
+
+            Surface(
+                color = ChatGptCard,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ChatGptBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF76B900).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = null,
+                                tint = Color(0xFF76B900),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "NVIDIA NIM API Key",
+                                style = AuraTypography.titleMedium.copy(
+                                    color = ChatGptTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            )
+                            Text(
+                                text = if (hasNvidia) "Active (Llama 3.3 / Snippet Extractor)" else "Optional fallback & extraction engine",
+                                style = AuraTypography.bodySmall.copy(
+                                    color = if (hasNvidia) ChatGptAccentGreen else ChatGptTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = inputNvidiaKey,
+                        onValueChange = { inputNvidiaKey = it },
+                        placeholder = { Text("nvapi-...", color = ChatGptTextMuted, fontSize = 13.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF76B900),
+                            unfocusedBorderColor = ChatGptBorder,
+                            focusedTextColor = ChatGptTextPrimary,
+                            unfocusedTextColor = ChatGptTextPrimary
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (hasNvidia) {
+                            TextButton(onClick = {
+                                ApiKeyManager.clearNvidiaKey(context)
+                                currentNvidiaKey = ""
+                                inputNvidiaKey = ""
+                                Toast.makeText(context, "NVIDIA key cleared", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Clear", color = ChatGptTextMuted, fontSize = 12.sp)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (inputNvidiaKey.isNotBlank()) {
+                                    ApiKeyManager.saveNvidiaKey(context, inputNvidiaKey.trim())
+                                    currentNvidiaKey = inputNvidiaKey.trim()
+                                    Toast.makeText(context, "NVIDIA key saved!", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF76B900)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Save NVIDIA Key", fontSize = 12.sp, color = Color.Black)
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // ── Optional Caller Directory Keys (Truecaller / RapidAPI Eyecon) ──
+            var currentTcToken by remember { mutableStateOf(ApiKeyManager.getTruecallerToken(context)) }
+            var inputTcToken by remember { mutableStateOf(currentTcToken) }
+            var currentRapidKey by remember { mutableStateOf(ApiKeyManager.getRapidApiKey(context)) }
+            var inputRapidKey by remember { mutableStateOf(currentRapidKey) }
+
+            Surface(
+                color = ChatGptCard,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ChatGptBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF3B82F6).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhoneInTalk,
+                                contentDescription = null,
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Caller ID Directory Keys (Optional)",
+                                style = AuraTypography.titleMedium.copy(
+                                    color = ChatGptTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            )
+                            Text(
+                                text = "CNAP, DoT Circle, Screen Bridge & Web Grounding work free. Add keys only for private directory lookups.",
+                                style = AuraTypography.bodySmall.copy(
+                                    color = ChatGptTextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = inputTcToken,
+                        onValueChange = { inputTcToken = it },
+                        label = { Text("Truecaller Token (Optional)", color = ChatGptTextMuted, fontSize = 12.sp) },
+                        placeholder = { Text("Paste installation Bearer token...", color = ChatGptTextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF60A5FA),
+                            unfocusedBorderColor = ChatGptBorder,
+                            focusedTextColor = ChatGptTextPrimary,
+                            unfocusedTextColor = ChatGptTextPrimary
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = inputRapidKey,
+                        onValueChange = { inputRapidKey = it },
+                        label = { Text("RapidAPI Eyecon Key (Optional)", color = ChatGptTextMuted, fontSize = 12.sp) },
+                        placeholder = { Text("Paste X-RapidAPI-Key...", color = ChatGptTextMuted, fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF60A5FA),
+                            unfocusedBorderColor = ChatGptBorder,
+                            focusedTextColor = ChatGptTextPrimary,
+                            unfocusedTextColor = ChatGptTextPrimary
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        if (currentTcToken.isNotBlank() || currentRapidKey.isNotBlank()) {
+                            TextButton(onClick = {
+                                ApiKeyManager.clearTruecallerToken(context)
+                                ApiKeyManager.clearRapidApiKey(context)
+                                currentTcToken = ""
+                                inputTcToken = ""
+                                currentRapidKey = ""
+                                inputRapidKey = ""
+                                Toast.makeText(context, "Caller directory keys cleared", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Clear", color = ChatGptTextMuted, fontSize = 12.sp)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                if (inputTcToken.isNotBlank()) {
+                                    ApiKeyManager.saveTruecallerToken(context, inputTcToken)
+                                    currentTcToken = ApiKeyManager.getTruecallerToken(context)
+                                }
+                                if (inputRapidKey.isNotBlank()) {
+                                    ApiKeyManager.saveRapidApiKey(context, inputRapidKey)
+                                    currentRapidKey = ApiKeyManager.getRapidApiKey(context)
+                                }
+                                Toast.makeText(context, "Directory settings saved", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Save Directory Keys", fontSize = 12.sp, color = Color.White)
                         }
                     }
                 }

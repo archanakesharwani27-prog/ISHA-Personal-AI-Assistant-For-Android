@@ -54,7 +54,7 @@ object IshaCloudSyncBridge {
      */
     fun syncContactToCloud(context: Context, entry: IshaContactEntry) {
         val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank()) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId)) return
 
         scope.launch {
             try {
@@ -93,7 +93,7 @@ object IshaCloudSyncBridge {
      */
     fun startContactsListener(context: Context) {
         val userId = IshaAuthManager.sessionState.value.uid
-        if (userId.isBlank()) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId)) return
 
         try {
             contactsListener?.remove()
@@ -149,7 +149,7 @@ object IshaCloudSyncBridge {
     fun syncSessionToCloud(context: Context, session: ChatSession, messages: List<ChatMessage>) {
         val user = IshaAuthManager.sessionState.value
         val userId = user.uid
-        if (userId.isBlank() || user.provider == "GUEST" || userId.startsWith("guest") || !user.isLoggedIn) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId) || user.provider == "GUEST" || !user.isLoggedIn) return
 
         scope.launch {
             try {
@@ -199,7 +199,7 @@ object IshaCloudSyncBridge {
     fun syncAllLocalSessionsToCloud(context: Context, repo: IshaChatRepository) {
         val user = IshaAuthManager.sessionState.value
         val userId = user.uid
-        if (userId.isBlank() || user.provider == "GUEST" || userId.startsWith("guest") || !user.isLoggedIn) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId) || user.provider == "GUEST" || !user.isLoggedIn) return
 
         val prefs = context.getSharedPreferences("isha_sync_prefs", Context.MODE_PRIVATE)
         val lastSyncKey = "last_full_sessions_sync_" + IshaChatRepository.sanitizeUserId(userId)
@@ -251,7 +251,7 @@ object IshaCloudSyncBridge {
     fun startSessionsListener(context: Context, repo: IshaChatRepository, onSessionsChanged: () -> Unit) {
         val user = IshaAuthManager.sessionState.value
         val userId = user.uid
-        if (userId.isBlank() || user.provider == "GUEST" || userId.startsWith("guest") || !user.isLoggedIn) {
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId) || user.provider == "GUEST" || !user.isLoggedIn) {
             stopSessionsListener()
             return
         }
@@ -352,7 +352,7 @@ object IshaCloudSyncBridge {
     fun deleteSessionFromCloud(context: Context, sessionId: String) {
         val user = IshaAuthManager.sessionState.value
         val userId = user.uid
-        if (userId.isBlank() || user.provider == "GUEST" || userId.startsWith("guest") || !user.isLoggedIn) return
+        if (!IshaAuthManager.hasAuthenticatedCloudSession(userId) || user.provider == "GUEST" || !user.isLoggedIn) return
 
         scope.launch {
             try {

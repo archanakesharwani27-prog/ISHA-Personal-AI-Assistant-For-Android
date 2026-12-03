@@ -54,12 +54,15 @@ import com.aura.assistant.auth.UserProfile
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1711,7 +1714,12 @@ fun IshaBottomBar(
                         focusedTextColor = ChatGptTextPrimary,
                         unfocusedTextColor = ChatGptTextPrimary
                     ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        capitalization = KeyboardCapitalization.Sentences,
+                        autoCorrectEnabled = true,
+                        imeAction = ImeAction.Send
+                    ),
                     keyboardActions = KeyboardActions(
                         onSend = {
                             if (text.isNotBlank() || attachedMedia != null) {
@@ -1724,6 +1732,11 @@ fun IshaBottomBar(
                     modifier = Modifier
                         .weight(1f)
                         .padding(vertical = 2.dp)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                com.aura.assistant.MainActivity.instance?.ensureUnlockedForTextInput()
+                            }
+                        }
                 )
 
                 Spacer(modifier = Modifier.width(6.dp))

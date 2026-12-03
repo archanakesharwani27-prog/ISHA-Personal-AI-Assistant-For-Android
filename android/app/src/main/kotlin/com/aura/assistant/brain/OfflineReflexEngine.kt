@@ -11,7 +11,8 @@ import java.util.regex.Pattern
 data class OfflineReflexResult(
     val toolName: String,
     val naturalResponse: String,
-    val success: Boolean
+    val success: Boolean,
+    val referenceId: String? = null
 )
 
 /**
@@ -20,6 +21,9 @@ data class OfflineReflexResult(
  * without invoking Gemini cloud endpoints.
  */
 object OfflineReflexEngine {
+
+    private val saveFact = Regex("""^(?:remember|yaad rakho|याद रखो)\s+([^=\n]{1,80})\s*=\s*(.{1,500})$""", RegexOption.IGNORE_CASE)
+    private val readFact = Regex("""^(recall fact|forget fact|yaad batao|bhool jao|याद बताओ|भूल जाओ)\s+([\p{L}\p{M}\p{N}_ -]{1,80})[.!?।]?$""", RegexOption.IGNORE_CASE)
 
     /**
      * Synchronous blocking execution helper for legacy non-coroutine contexts.
@@ -37,6 +41,32 @@ object OfflineReflexEngine {
      */
     suspend fun tryExecute(context: Context, prompt: String, execute: Boolean = true): OfflineReflexResult? {
         val clean = prompt.lowercase().trim()
+        val memoryPrompt = prompt.trim()
+        saveFact.matchEntire(memoryPrompt)?.let { match ->
+            val (key, value) = match.destructured
+            if (key.isBlank() || value.isBlank()) return null
+            if (!execute) return OfflineReflexResult("remember_fact", "Plan ready", true)
+            val result = ExecutionEngine.executeTool(context, "remember_fact", JsonObject().apply {
+                addProperty("key", key.trim())
+                addProperty("value", value.trim())
+            })
+            return OfflineReflexResult("remember_fact", result.get("message")?.asString.orEmpty(),
+                result.get("verified")?.asBoolean == true)
+        }
+        readFact.matchEntire(memoryPrompt)?.let { match ->
+            val (verb, rawKey) = match.destructured
+            val forget = verb.lowercase() in setOf("forget fact", "bhool jao", "भूल जाओ")
+            val tool = if (forget) "forget_fact" else "recall_memory"
+            if (!execute) return OfflineReflexResult(tool, "Plan ready", true)
+            val key = rawKey.trim()
+            val value = com.aura.assistant.ai.IshaMemoryManager.recallMemory(context, key)
+            if (!forget) {
+                return OfflineReflexResult(tool, value?.let { "$key = $it" } ?: "No saved fact named '$key'.", value != null)
+            }
+            val result = ExecutionEngine.executeTool(context, tool, JsonObject().apply { addProperty("key", key) })
+            return OfflineReflexResult(tool, result.get("message")?.asString.orEmpty(),
+                result.get("verified")?.asBoolean == true)
+        }
 
         if (execute) {
             com.aura.assistant.sync.IshaPairedRoutines.interpret(context, prompt)?.let {
@@ -66,13 +96,14 @@ object OfflineReflexEngine {
         if (!otherPhoneMentioned) {
             LocalCommandPlanner.parse(clean)?.let { steps ->
                 if (!execute) return OfflineReflexResult(steps.joinToString(" + ") { it.name }, "Plan ready", true)
-                val outcomes = LocalCommandPlan.run(steps) { step ->
+                val outcomes = com.aura.assistant.autonomy.LocalTasks.run(context, steps) { step ->
                     ExecutionEngine.executeTool(context, step.name, step.arguments)
                 }
-                val report = outcomes.mapIndexed { index, (step, result) ->
-                    val message = result.get("message")?.asString ?: "Result unavailable."
-                    if (steps.size == 1) message else "${index + 1}. ${step.name.replace('_', ' ')}: $message"
-                }.joinToString("\n")
+                val report = if (steps.size == 1) {
+                    outcomes.single().second.get("message")?.asString ?: "Result unavailable."
+                } else {
+                    LocalCommandPlan.report(outcomes)
+                }
                 return OfflineReflexResult(steps.joinToString(" + ") { it.name }, report,
                     outcomes.all { it.second.get("verified")?.asBoolean == true })
             }
@@ -393,6 +424,117 @@ object OfflineReflexEngine {
             }
         }
 
+        // 9b. Local Reminder Creation (deterministic save when prompt mentions remind/reminder + explicit time)
+        if ((clean.contains("remind") || clean.contains("reminder") || clean.contains("yaad dila")) &&
+            !clean.contains("whatsapp") && !clean.contains("delete") && !clean.contains("cancel")
+        ) {
+            val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d)(?:\s*(am|pm))?|\s*(am|pm|baje))\b""", RegexOption.IGNORE_CASE).find(clean)
+            if (clockMatch != null) {
+                val rawHour = clockMatch.groupValues[1].toInt()
+                val minute = clockMatch.groupValues[2].toIntOrNull() ?: extractMinute(clean) ?: 0
+                val period = (clockMatch.groupValues[3].ifBlank { clockMatch.groupValues[4] }).lowercase()
+                val wantsNight = Regex("""\b(raat|night|shaam|sham|evening)\b""").containsMatchIn(clean)
+                val wantsMorning = Regex("""\b(subah|morning)\b""").containsMatchIn(clean)
+                val hour24 = when (period) {
+                    "am" -> rawHour % 12
+                    "pm" -> (rawHour % 12) + 12
+                    else -> when {
+                        wantsNight && rawHour in 1..11 -> rawHour + 12
+                        wantsNight && rawHour == 12 -> 0
+                        wantsMorning -> rawHour % 12
+                        else -> rawHour
+                    }
+                }
+                val dueTimeStr = "${hour24.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+                val dayOffset = if (clean.contains("kal") || clean.contains("tomorrow")) 1 else 0
+                val cleanTitle = prompt
+                    .replace(Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(am|pm|baje)?\b""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""\b(isha|aura|aaj|kal|today|tomorrow|raat|subah|shaam|sham|evening|night|par|pe|ko|ki|ka|ke|mein|me|remind|reminder|yaad dila|yaad dilana|kar|karo|do|dena|laga|lagao|set|create|add|schedule|scheduled|please|bhai)\b""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                    .ifBlank { "Reminder" }
+                if (!execute) return OfflineReflexResult("create_reminder", "Plan ready", true)
+                val args = JsonObject().apply {
+                    addProperty("title", cleanTitle)
+                    addProperty("due_time", dueTimeStr)
+                    addProperty("day_offset", dayOffset)
+                }
+                val result = ExecutionEngine.executeTool(context, "create_reminder", args)
+                val ok = isSuccess(result) && result.get("verified")?.asBoolean == true
+                val reminderId = result.get("reminder_id")?.asString
+                val msg = result.get("message")?.asString ?: "Reminder save karne mein dikkat aayi."
+                return OfflineReflexResult("create_reminder", msg, ok, reminderId)
+            }
+        }
+
+        // 9c. Scheduled External WhatsApp/SMS Message or Birthday Wish
+        val isScheduledMsgIntent = (clean.contains("whatsapp") || clean.contains("whatsap") || clean.contains("sms") ||
+            (clean.contains("birthday") && clean.contains("wish"))) &&
+            !clean.contains("remind") && !clean.contains("reminder") && !clean.contains("yaad dila") &&
+            !clean.contains("change") && !clean.contains("update") && !clean.contains("shift") &&
+            !clean.contains("reschedule") && !clean.contains("kitne baje") && !clean.contains("kab scheduled") &&
+            !clean.contains("cancel") && !clean.contains("delete") && !clean.contains("hatao")
+        if (isScheduledMsgIntent) {
+            val isMidnight = clean.contains("midnight") || clean.contains("aadhi raat") || clean.contains("12 baje") || clean.contains("12:00 am")
+            val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d)(?:\s*(am|pm))?|\s*(am|pm|baje))\b""", RegexOption.IGNORE_CASE).find(clean)
+            if (isMidnight || clockMatch != null) {
+                val dueTimeStr = when {
+                    isMidnight -> "00:00"
+                    else -> {
+                        val rawHour = clockMatch!!.groupValues[1].toInt()
+                        val minute = clockMatch.groupValues[2].toIntOrNull() ?: extractMinute(clean) ?: 0
+                        val period = (clockMatch.groupValues[3].ifBlank { clockMatch.groupValues[4] }).lowercase()
+                        val wantsNight = Regex("""\b(raat|night|shaam|sham|evening)\b""").containsMatchIn(clean)
+                        val wantsMorning = Regex("""\b(subah|morning)\b""").containsMatchIn(clean)
+                        val hour24 = when (period) {
+                            "am" -> rawHour % 12
+                            "pm" -> (rawHour % 12) + 12
+                            else -> when {
+                                wantsNight && rawHour in 1..11 -> rawHour + 12
+                                wantsNight && rawHour == 12 -> 0
+                                wantsMorning -> rawHour % 12
+                                else -> rawHour
+                            }
+                        }
+                        "${hour24.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+                    }
+                }
+                val dayOffset = if (clean.contains("kal") || clean.contains("tomorrow")) 1 else 0
+                val channel = if (clean.contains("sms") && !clean.contains("whatsapp")) "sms" else "whatsapp"
+                val phoneDirect = extractPhoneNumber(prompt)
+                val strippedForRecipient = prompt
+                    .replace(Regex("""\b(isha|aura|aaj|kal|today|tomorrow|raat|subah|shaam|sham|evening|night|midnight|aadhi raat|par|pe|whatsapp|whatsap|sms|message|msg|bhej|bhejo|bhej dena|bhejna|send|schedule|birthday|wish|happy birthday|kar|karo|dena|please|ki|mein|me)\b""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(am|pm|baje)?\b""", RegexOption.IGNORE_CASE), " ")
+                val koMatch = Regex("""([A-Za-z][A-Za-z0-9 ]{1,25}?)\s+ko\b""", RegexOption.IGNORE_CASE).find(strippedForRecipient)
+                val recipientQuery = phoneDirect ?: koMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val quotedMsg = Regex("""["']([^"']{2,200})["']""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
+                val kiMsg = Regex("""\b(?:ki|likho|likhna|message)\s+(.{3,160})$""", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)?.trim()
+                val msgText = quotedMsg ?: kiMsg ?: if (clean.contains("birthday") || clean.contains("wish")) "Happy Birthday! 🎂🎉" else ""
+                if (recipientQuery.isNotBlank() && msgText.isNotBlank()) {
+                    if (!execute) return OfflineReflexResult("schedule_message_task", "Plan ready", true)
+                    val args = JsonObject().apply {
+                        if (phoneDirect != null) addProperty("phone_number", phoneDirect)
+                        else addProperty("contact_name", recipientQuery)
+                        addProperty("message", msgText)
+                        addProperty("channel", channel)
+                        addProperty("due_time", dueTimeStr)
+                        addProperty("day_offset", dayOffset)
+                        if (clean.contains("birthday")) addProperty("title", "$recipientQuery birthday wish")
+                    }
+                    val result = ExecutionEngine.executeTool(context, "schedule_message_task", args, recentPrompt = prompt)
+                    val status = result.get("status")?.asString.orEmpty()
+                    val ok = isSuccess(result) && result.get("verified")?.asBoolean == true
+                    val taskId = result.get("task_id")?.asString
+                    val msg = result.get("message")?.asString ?: if (status == "needs_clarification" || status == "needs_confirmation") {
+                        "Confirm ya clarify karein Boss."
+                    } else {
+                        "Scheduled message save karne mein dikkat aayi."
+                    }
+                    return OfflineReflexResult("schedule_message_task", msg, ok, taskId)
+                }
+            }
+        }
+
         // 10. Timer Setting
         if (clean.contains("timer")) {
             val seconds = extractTimerSeconds(clean)
@@ -535,65 +677,57 @@ object OfflineReflexEngine {
             return OfflineReflexResult("get_daily_briefing", msg, true)
         }
 
-        // 17. Caller / Unknown Number Identification Reflex (<100ms)
-        val phoneNum = extractPhoneNumber(prompt)
-        val isCallerIdQuery = (
+        // 17. Caller / Unknown Number Identification Reflex (Local + CNAP + DoT + Web/Google Grounding)
+        val lookupNumber = Regex("""(?<![+0-9])\+?[0-9](?:[ ()-]*[0-9]){6,16}(?![0-9])""")
+            .find(prompt)?.value?.let(IshaCallerLookupEngine::normalize)
+        val isBarePhonePrompt = lookupNumber != null &&
+            prompt.trim().matches(Regex("""\+?[0-9][0-9 ()-]{6,17}[?.!\s]*"""))
+        val isCallerIdQuery = isBarePhonePrompt || (
             clean.contains("kiska") || clean.contains("kiski") || clean.contains("identify") ||
             clean.contains("spam") || clean.contains("unknown") || clean.contains("check") ||
             clean.contains("caller") || clean.contains("kaun") || clean.contains("pehechan") ||
             clean.contains("pahchan") || clean.contains("kahan se") || clean.contains("kaha se") ||
-            clean.contains("owner") || clean.contains("kis ka")
+            clean.contains("owner") || clean.contains("kis ka") || clean.contains("operator") ||
+            clean.contains("registered") || clean.contains("circle") || clean.contains("company") ||
+            clean.contains("sim") || clean.contains("detail") || clean.contains("info") ||
+            clean.contains("jankari") || clean.contains("location") || clean.contains("state") ||
+            clean.contains("telemarketer")
+        )
+        val isContextualFollowUp = !Regex(
+            """\b(settings?|wifi|bluetooth|battery|alarm|timer|weather|mausam|volume|brightness|torch|flashlight|camera|gallery|youtube|whatsapp|chrome|instagram|open|kholo|banao|bajao)\b"""
+        ).containsMatchIn(clean) && (
+            clean in setOf("details", "detail", "full detail", "full details", "more details", "more info") ||
+                Regex("""\b(iska|uska|is|iss|that|same|ye|yeh|number|phir se|fir se|dobara|again)\b""").containsMatchIn(clean)
         )
         if (isCallerIdQuery) {
-            if (phoneNum != null) {
-                val identity = if (execute) {
-                    IshaCallerLookupEngine.identifyCaller(context, phoneNum)
-                } else {
-                    IshaCallerLookupEngine.getInstantProfile(phoneNum) ?: IshaCallerLookupEngine.CallerIdentityResult(
-                        rawNumber = phoneNum,
-                        cleanDigits = phoneNum,
-                        formattedDisplay = phoneNum,
-                        source = "preview",
-                        displayName = null,
-                        isSpam = false,
-                        details = "Looking up caller...",
-                        recommendation = ""
-                    )
-                }
-                val resp = buildString {
-                    if (identity.isSpam) {
-                        append("⚠️ SPAM ALERT: ${identity.formattedDisplay} ${identity.spamCategory ?: "Spam"} ke roop me report kiya gaya hai (Risk: ${identity.spamRisk}). ")
-                        if (identity.operatorAndCircle != null) append("SIM: ${identity.operatorAndCircle}. ")
-                        append(identity.details).append(" ")
-                        append("Recommendation: ${identity.recommendation}")
-                    } else if (!identity.displayName.isNullOrBlank()) {
-                        append("Boss, ye number ${identity.displayName} (${identity.formattedDisplay}) ka hai. ")
-                        if (identity.operatorAndCircle != null) append("SIM: ${identity.operatorAndCircle}. ")
-                        append(identity.details).append(" ")
-                        append(identity.recommendation)
-                    } else {
-                        val isNonMobile = !phoneNum.first().let { it in '6'..'9' }
-                        if (isNonMobile) {
-                            append("Boss, ${identity.formattedDisplay} koi standard Indian mobile number nahi hai. ")
-                            if (identity.operatorAndCircle != null) append("Line type: ${identity.operatorAndCircle}. ")
-                            append("Ye fixed landline, international call ya automated VoIP spoofing ho sakti hai. Kisi unknown source se OTP ya details share na karein.")
-                        } else {
-                            append("Boss, ${identity.formattedDisplay} ek personal unlisted mobile number hai. ")
-                            if (identity.operatorAndCircle != null) append("SIM: ${identity.operatorAndCircle}. ")
-                            append("Ye kisi company, bank ya spam list me registered nahi hai, aur public web par iska personal naam indexed nahi hai. Agar koi parichit call kar raha ho to utha sakte hain.")
-                        }
-                    }
-                }
-                return OfflineReflexResult("identify_caller", resp, true)
+            val effectiveLookup = lookupNumber ?: IshaCallerLookupEngine.lastQueriedNumber?.takeIf {
+                clean == "details" || clean == "detail" || clean == "full detail" || clean == "phir se check karo" || clean == "dobara check karo"
+                isContextualFollowUp
+            }
+            if (effectiveLookup != null) {
+                val response = if (execute) {
+                    IshaCallerLookupEngine.identifyCaller(context, effectiveLookup, manualLookup = true).summary()
+                } else "Looking up caller..."
+                return OfflineReflexResult("identify_caller", response, true)
             } else {
                 // Check if user entered an incomplete number (e.g. 5-9 digits like 80816358)
                 val incompleteDigits = Regex("""\b(\d{5,9})\b""").find(prompt)?.value
                 if (incompleteDigits != null) {
                     val missing = 10 - incompleteDigits.length
-                    val resp = "Boss, '$incompleteDigits' sirf ${incompleteDigits.length} digits ka number hai. Indian mobile numbers 10 digits ke hote hain (iss number me $missing digits missing hain). Please pura 10-digit number bataiye, main turant owner aur SIM details nikaal dungi!"
+                    val resp = "Boss, '$incompleteDigits' sirf ${incompleteDigits.length} digits ka number hai. Indian mobile numbers 10 digits ke hote hain (iss number me $missing digits missing hain). Please pura 10-digit number bataiye, main caller directory check karungi!"
                     return OfflineReflexResult("identify_caller", resp, false)
                 }
             }
+        }
+
+        // 17b. Live Zero-Key Weather Reflex (Open-Meteo + Device Location + wttr.in + Gemini Grounding)
+        if (Regex("""\b(weather|mausam|mosam|temperature|barish|forecast)\b""", RegexOption.IGNORE_CASE).containsMatchIn(clean) &&
+            !clean.contains("alarm") && !clean.contains("reminder") && !clean.contains("calendar")
+        ) {
+            val response = if (execute) {
+                com.aura.assistant.ai.IshaWeatherEngine.getLiveWeather(context, prompt)
+            } else "Checking live weather..."
+            return OfflineReflexResult("get_weather", response, true)
         }
 
         // 18. Truecaller Installation Token Configuration Reflex (<10ms)
@@ -606,7 +740,7 @@ object OfflineReflexEngine {
                 if (execute) {
                     com.aura.assistant.config.ApiKeyManager.saveTruecallerToken(context, rawToken)
                 }
-                return OfflineReflexResult("set_truecaller_token", "Boss, aapka Truecaller token successfully save ho gaya hai! Ab se main sabhi unknown calls aur numbers ko Truecaller database se direct unke asli naam ke saath pehchanungi.", true)
+                return OfflineReflexResult("set_truecaller_token", "Boss, aapka Truecaller token successfully save ho gaya hai! Ab main Truecaller mein listed naam dekh sakti hoon.", true)
             }
         }
 
@@ -619,11 +753,12 @@ object OfflineReflexEngine {
                 if (execute) {
                     com.aura.assistant.config.ApiKeyManager.saveRapidApiKey(context, rawKey)
                 }
-                return OfflineReflexResult("set_rapidapi_key", "Boss, aapki RapidAPI Caller ID key successfully save ho gayi hai! Ab se main sabhi unknown callers ke exact real names fetch kar sakungi.", true)
+                return OfflineReflexResult("set_rapidapi_key", "Boss, aapki RapidAPI Caller ID key successfully save ho gayi hai! Ab main caller directory mein listed naam check kar sakti hoon.", true)
             }
         }
 
         // 19. Contact Memory Reflex (Save & Update Phone Numbers with Versioning)
+        val phoneNum = extractPhoneNumber(prompt)
         val hasContactIntent = !isCallerIdQuery && (clean.contains("number") || clean.contains("no") || clean.contains("phone") || clean.contains("mobile") || clean.contains("contact")) &&
                 (clean.contains("save") || clean.contains("update") || clean.contains("yaad") || clean.contains("rakh") || clean.contains("store") || clean.contains("likh") || (clean.contains("ka hai") && !clean.contains("kiska")) || (clean.contains("ki hai") && !clean.contains("kiski")))
         if (phoneNum != null && hasContactIntent) {
@@ -807,6 +942,13 @@ object OfflineReflexEngine {
      */
     fun isCompoundOrMultiActionCommand(cleanPrompt: String): Boolean {
         val clean = cleanPrompt.lowercase().trim()
+
+        // Allow single-subject caller attribute questions like "iska operator aur circle kya hai"
+        if (Regex("""\b(operator|company|sim|circle|owner|state|registered)\b""").containsMatchIn(clean) &&
+            Regex("""\b(operator aur circle|circle aur operator|company aur circle|sim aur circle|naam aur detail)\b""").containsMatchIn(clean)
+        ) {
+            return false
+        }
 
         // 1. Explicit multi-action conjunctions and sequence connectors
         val compoundConnectors = listOf(

@@ -34,7 +34,7 @@ object IntentRouter {
     )
 
     private val LOCAL_STATUS_EXCLUSION_REGEX = Regex(
-        "\\b(battery|storage|space|ram|time|samay|date|tarikh|baje|wifi|wi-fi|bluetooth|hotspot|flashlight|torch|volume|brightness|dnd|notification|sms|call)\\b",
+        "\\b(battery|storage|space|ram|samay|date|tarikh|baje|wifi|wi-fi|bluetooth|hotspot|flashlight|torch|volume|brightness|dnd|notification|sms|call|timer|abhi time|current time|time kya|time kitna)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -49,9 +49,11 @@ object IntentRouter {
         val clean = text.lowercase().trim()
         if (clean.isEmpty()) return false
         if (LIVE_WEB_INFO_REGEX.containsMatchIn(clean)) return true
-        // Open-ended factual "kya hai / kitna hai / kaun hai" that is NOT about local device sensors/settings
-        val factualWh = Regex("\\b(kya hai|kitna hai|kitne hai|kaun hai|kab hai)\\b", RegexOption.IGNORE_CASE)
-            .containsMatchIn(clean)
+        // Open-ended factual "kya hai / kitna hai / kitna time / kitni der / kaun hai" not about local device sensors
+        val factualWh = Regex(
+            "\\b(kya hai|kitna hai|kitne hai|kitna time|kitni der|kitni door|kitna door|how long|how far|distance|kaun hai|kab hai)\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(clean)
         return factualWh && !LOCAL_STATUS_EXCLUSION_REGEX.containsMatchIn(clean)
     }
 

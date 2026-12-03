@@ -14,6 +14,8 @@ open class IshaBootReceiver : BroadcastReceiver() {
         // Do NOT start foreground service on MY_PACKAGE_REPLACED — Android 14 strictly forbids
         // starting foreground microphone/specialUse services from the background upon package replacement.
         if (action == Intent.ACTION_BOOT_COMPLETED) {
+            com.aura.assistant.autonomy.LocalReminders.restore(context)
+            com.aura.assistant.autonomy.ScheduledActions.restore(context)
             val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
                 context,
                 android.Manifest.permission.RECORD_AUDIO

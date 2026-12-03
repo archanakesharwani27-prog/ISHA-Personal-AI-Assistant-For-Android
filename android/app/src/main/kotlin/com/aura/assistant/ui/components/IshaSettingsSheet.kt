@@ -48,8 +48,12 @@ enum class SettingsPage(val title: String, val subtitle: String) {
     PERSONA_STUDIO("AI Persona & Profile", "Custom instructions & tone"),
     THEME_APPEARANCE("Theme & Glow Studio", "Personalize accent colors"),
     VOICE_ACTIVATION("Voice & Activation", "Persona voice & waking triggers"),
+    CALLER_ID("Caller ID & Number Lookup", "Truecaller-style ID, SIM circle & spam shield"),
     LANGUAGE_DISPLAY("Language & Display", "Recognition language & text size"),
     CONNECTED_DEVICES("Paired Devices", "Cross-device pairing & remote control"),
+    LOCAL_REMINDERS("Reminders", "Schedule reminders and morning briefing"),
+    LOCAL_TASKS("Tasks", "Saved progress and pending actions"),
+    PERSONAL_MEMORY("Personal memory", "Review and edit saved facts"),
     PERMISSIONS_PAGE("Permissions & Status", "Live Android permission status"),
     ABOUT_PAGE("About ISHA", "Architecture & pipeline specs")
 }
@@ -288,6 +292,23 @@ fun IshaSettingsSheet(
                         onBack = { currentPage = SettingsPage.MAIN }
                     )
                 }
+
+                SettingsPage.LOCAL_REMINDERS -> LocalReminderSettings()
+
+                SettingsPage.LOCAL_TASKS -> LocalTaskSettings()
+
+                SettingsPage.PERSONAL_MEMORY -> PersonalMemorySettings()
+
+                SettingsPage.CALLER_ID -> CallerIdSettings(
+                    themePrimary = themePrimary,
+                    isCallAnnouncementEnabled = isCallAnnouncementEnabled,
+                    onCallAnnouncementToggle = onCallAnnouncementToggle,
+                    onOpenApiKey = {
+                        onDismiss()
+                        onOpenApiKeyEntry()
+                    },
+                    onNavigatePermissions = { currentPage = SettingsPage.PERMISSIONS_PAGE }
+                )
 
                 SettingsPage.PERMISSIONS_PAGE -> {
                     PermissionsSubPage(
@@ -592,10 +613,44 @@ private fun MainSettingsView(
             onClick = { onNavigate(SettingsPage.VOICE_ACTIVATION) }
         )
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SettingsNavigationRow(
+            icon = Icons.Default.PhoneInTalk,
+            iconTint = Color(0xFF60A5FA),
+            title = "Caller ID & Number Lookup",
+            subtitle = "Incoming announcement, SIM circle & live lookup",
+            onClick = { onNavigate(SettingsPage.CALLER_ID) }
+        )
+
         Spacer(modifier = Modifier.height(20.dp))
 
         // ── Category 4: SYSTEM & HARDWARE ────────────────────────────────
         SettingsSectionHeader(icon = Icons.Default.Settings, title = "System & Hardware", tint = themePrimary)
+
+        SettingsNavigationRow(
+            icon = Icons.Default.CheckCircle,
+            iconTint = themePrimary,
+            title = "Tasks",
+            subtitle = "Saved progress and pending actions",
+            onClick = { onNavigate(SettingsPage.LOCAL_TASKS) }
+        )
+
+        SettingsNavigationRow(
+            icon = Icons.Default.Notifications,
+            iconTint = themePrimary,
+            title = "Reminders",
+            subtitle = "Schedule reminders and morning briefing",
+            onClick = { onNavigate(SettingsPage.LOCAL_REMINDERS) }
+        )
+
+        SettingsNavigationRow(
+            icon = Icons.Default.Edit,
+            iconTint = themePrimary,
+            title = "Personal memory",
+            subtitle = "Review and edit saved facts",
+            onClick = { onNavigate(SettingsPage.PERSONAL_MEMORY) }
+        )
 
         SettingsNavigationRow(
             icon = Icons.Default.Devices,
@@ -1602,28 +1657,93 @@ private fun PermissionsSubPage(
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
+    var refreshTick by remember { mutableIntStateOf(0) }
 
-    val isAccessibilityActive = com.aura.assistant.IshaAccessibilityService.instance != null
-    val hasMicPermission = ContextCompat.checkSelfPermission(
-        context, Manifest.permission.RECORD_AUDIO
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasPhonePermission = ContextCompat.checkSelfPermission(
-        context, Manifest.permission.READ_PHONE_STATE
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasStoragePermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context, Manifest.permission.READ_MEDIA_IMAGES
-        ) == PackageManager.PERMISSION_GRANTED
-    } else {
-        ContextCompat.checkSelfPermission(
-            context, Manifest.permission.READ_EXTERNAL_STORAGE
-        ) == PackageManager.PERMISSION_GRANTED
+    DisposableEffect(context) {
+        val owner = context as? androidx.lifecycle.LifecycleOwner
+        val observer = owner?.let {
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    refreshTick++
+                }
+            }.also { obs -> it.lifecycle.addObserver(obs) }
+        }
+        onDispose {
+            if (owner != null && observer != null) {
+                owner.lifecycle.removeObserver(observer)
+            }
+        }
     }
-    val canDrawOverlay = Settings.canDrawOverlays(context)
-    val enabledNotificationListeners = Settings.Secure.getString(
-        context.contentResolver, "enabled_notification_listeners"
-    ) ?: ""
-    val isNotificationActive = enabledNotificationListeners.contains(context.packageName)
+
+    val isAccessibilityActive = remember(refreshTick) {
+        com.aura.assistant.IshaAccessibilityService.instance != null
+    }
+    val hasMicPermission = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasPhoneAndCallLogs = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasBluetoothConnect = remember(refreshTick) {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    }
+    val canDrawOverlay = remember(refreshTick) { Settings.canDrawOverlays(context) }
+    val isNotificationActive = remember(refreshTick) {
+        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: ""
+        enabled.contains(context.packageName)
+    }
+    val isBatteryExempt = remember(refreshTick) {
+        com.aura.assistant.compat.DeviceCompatibilityHelper.isBatteryOptimizationIgnored(context)
+    }
+    val canWriteSettings = remember(refreshTick) { Settings.System.canWrite(context) }
+    val hasUsageStats = remember(refreshTick) {
+        try {
+            val appOps = context.getSystemService(android.content.Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    android.os.Process.myUid(),
+                    context.packageName
+                )
+            }
+            mode == android.app.AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+    val hasAllFilesAccess = remember(refreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            android.os.Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+    val isDefaultAssistant = remember(refreshTick) {
+        val current = Settings.Secure.getString(context.contentResolver, "assistant") ?: ""
+        current.contains(context.packageName)
+    }
+
+    fun openSettings(intent: Intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+            } catch (_: Exception) {}
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1644,81 +1764,77 @@ private fun PermissionsSubPage(
                     label = "Accessibility Service",
                     status = if (isAccessibilityActive) "Allowed" else "Action Needed",
                     statusColor = if (isAccessibilityActive) ChatGptAccentGreen else AuraAmberGold,
-                    onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
-                    }
+                    onClick = { openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 )
                 PermissionInfoRow(
                     icon = Icons.Default.Mic,
                     label = "Microphone (Live & Wake)",
                     status = if (hasMicPermission) "Allowed" else "Not Allowed",
                     statusColor = if (hasMicPermission) ChatGptAccentGreen else AuraAlertRed,
-                    onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
-                    }
+                    onClick = { openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
                 )
                 PermissionInfoRow(
                     icon = Icons.Default.PictureInPicture,
                     label = "Display Over Apps (Island)",
                     status = if (canDrawOverlay) "Allowed" else "Not Allowed",
                     statusColor = if (canDrawOverlay) ChatGptAccentGreen else AuraAmberGold,
-                    onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
-                    }
+                    onClick = { openSettings(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))) }
                 )
                 PermissionInfoRow(
                     icon = Icons.Default.Notifications,
                     label = "Notification Listener",
                     status = if (isNotificationActive) "Allowed" else "Not Allowed",
                     statusColor = if (isNotificationActive) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { openSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                )
+                PermissionInfoRow(
+                    icon = Icons.Default.BatteryChargingFull,
+                    label = "Battery Unrestricted (24/7 Wake)",
+                    status = if (isBatteryExempt) "Allowed" else "Restricted",
+                    statusColor = if (isBatteryExempt) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { com.aura.assistant.compat.DeviceCompatibilityHelper.requestIgnoreBatteryOptimization(context) }
+                )
+                PermissionInfoRow(
+                    icon = Icons.Default.Tune,
+                    label = "Modify System Settings (Brightness)",
+                    status = if (canWriteSettings) "Allowed" else "Action Needed",
+                    statusColor = if (canWriteSettings) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { openSettings(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))) }
+                )
+                PermissionInfoRow(
+                    icon = Icons.Default.QueryStats,
+                    label = "Usage Access (App Monitoring)",
+                    status = if (hasUsageStats) "Allowed" else "Action Needed",
+                    statusColor = if (hasUsageStats) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                )
+                PermissionInfoRow(
+                    icon = Icons.Default.FolderOpen,
+                    label = "All Files & Media Access",
+                    status = if (hasAllFilesAccess) "Allowed" else "Action Needed",
+                    statusColor = if (hasAllFilesAccess) ChatGptAccentGreen else AuraAmberGold,
                     onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
+                        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+                        } else {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        }
+                        openSettings(intent)
                     }
                 )
                 PermissionInfoRow(
                     icon = Icons.Default.Phone,
-                    label = "Phone & Calls",
-                    status = if (hasPhonePermission) "Allowed" else "Not Allowed",
-                    statusColor = if (hasPhonePermission) ChatGptAccentGreen else AuraAmberGold,
-                    onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
-                    }
+                    label = "Phone, Call Logs & Bluetooth",
+                    status = if (hasPhoneAndCallLogs && hasBluetoothConnect) "Allowed" else "Action Needed",
+                    statusColor = if (hasPhoneAndCallLogs && hasBluetoothConnect) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
                 )
                 PermissionInfoRow(
-                    icon = Icons.Default.FolderOpen,
-                    label = "Storage & Media Access",
-                    status = if (hasStoragePermission) "Allowed" else "Not Allowed",
-                    statusColor = if (hasStoragePermission) ChatGptAccentGreen else AuraAmberGold,
-                    onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.parse("package:${context.packageName}")
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            })
-                        } catch (_: Exception) {}
-                    }
+                    icon = Icons.Default.Assistant,
+                    label = "Default Digital Assistant",
+                    status = if (isDefaultAssistant) "ISHA Active" else "Optional",
+                    statusColor = if (isDefaultAssistant) ChatGptAccentGreen else ChatGptTextMuted,
+                    onClick = { openSettings(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
                 )
             }
         }

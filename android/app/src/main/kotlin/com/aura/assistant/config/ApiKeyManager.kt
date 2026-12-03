@@ -21,6 +21,7 @@ object ApiKeyManager {
     private const val PREFS_NAME = "aura_api_config"
     private const val KEY_USER_API_KEY = "user_gemini_api_key"
     private const val KEY_OPENROUTER_API_KEY = "user_openrouter_api_key"
+    private const val KEY_NVIDIA_API_KEY = "user_nvidia_api_key"
     private const val KEY_TRUECALLER_TOKEN = "user_truecaller_token"
     private const val KEY_RAPIDAPI_KEY = "user_rapidapi_key"
 
@@ -120,10 +121,7 @@ object ApiKeyManager {
      * Retrieves the stored Truecaller installation token if present and non-blank.
      */
     fun getTruecallerToken(context: Context): String {
-        val stored = getPrefs(context).getString(KEY_TRUECALLER_TOKEN, "")?.trim() ?: ""
-        if (stored.isNotBlank()) return stored
-        // Active verified Truecaller Bearer token
-        return "a1w0D-00t0SWu-0VHGL4WEI0qtjVuvnKdxISXFaWxoDe6tXtikWbUPf2y8NjY7YX"
+        return getPrefs(context).getString(KEY_TRUECALLER_TOKEN, "")?.trim().orEmpty()
     }
 
     /**
@@ -173,6 +171,25 @@ object ApiKeyManager {
 
     fun hasRapidApiKey(context: Context): Boolean {
         return getRapidApiKey(context).isNotBlank()
+    }
+
+    fun getNvidiaKey(context: Context): String {
+        return getPrefs(context).getString(KEY_NVIDIA_API_KEY, "")?.trim() ?: ""
+    }
+
+    fun saveNvidiaKey(context: Context, key: String) {
+        val clean = key.trim()
+        getPrefs(context).edit().putString(KEY_NVIDIA_API_KEY, clean).apply()
+        Log.i(TAG, "Saved NVIDIA NIM key (length=${clean.length})")
+    }
+
+    fun clearNvidiaKey(context: Context) {
+        getPrefs(context).edit().remove(KEY_NVIDIA_API_KEY).apply()
+        Log.i(TAG, "Cleared user NVIDIA NIM key")
+    }
+
+    fun hasNvidiaKey(context: Context): Boolean {
+        return getNvidiaKey(context).isNotBlank()
     }
 
 

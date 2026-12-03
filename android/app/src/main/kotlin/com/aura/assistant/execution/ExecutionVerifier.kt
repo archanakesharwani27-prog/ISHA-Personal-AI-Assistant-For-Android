@@ -145,14 +145,45 @@ object ExecutionVerifier {
                 "get_current_time", "get_battery_status", "get_latest_news", "get_daily_briefing",
                 "get_media_storage_stats", "get_storage_space", "check_device_health",
                 "check_internet_speed", "get_clipboard_text", "recall_memory",
-                "get_screen_context", "find_elements_on_screen", "list_installed_apps",
-                "get_weather", "get_unread_notifications", "get_call_logs",
-                "read_recent_sms", "get_calendar_events", "read_notes", "calculate",
-                "web_search", "search_internet", "query_contact", "read_notifications" -> {
+                "get_screen_context", "read_screen_text", "find_elements_on_screen", "list_installed_apps",
+                "get_weather", "get_unread_notifications", "get_call_logs", "get_recent_calls",
+                "get_contacts_list", "read_recent_sms", "get_calendar_events", "read_notes", "calculate",
+                "web_search", "search_internet", "query_contact", "read_notifications", "identify_caller" -> {
                     VerificationEvidence(
                         verified = true,
                         observedState = "Query executed and data retrieved",
                         method = "query_contract_verified"
+                    )
+                }
+                "get_wifi_networks" -> {
+                    val ok = status == "success" && executionResult?.has("wifi_enabled") == true
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = if (ok) executionResult?.get("message")?.asString ?: "WiFi status retrieved"
+                        else "WiFi status readback unavailable.",
+                        method = "wifi_manager_readback"
+                    )
+                }
+                "get_device_connectivity_and_usage" -> {
+                    val ok = status == "success" &&
+                        executionResult?.has("wifi_name") == true &&
+                        executionResult.has("bluetooth_active")
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = if (ok) executionResult?.get("message")?.asString ?: "Connectivity & data usage retrieved"
+                        else "Connectivity readback incomplete.",
+                        method = "connectivity_stats_readback"
+                    )
+                }
+                "get_location" -> {
+                    val ok = status == "success" &&
+                        executionResult?.has("latitude") == true &&
+                        executionResult.has("longitude")
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = if (ok) executionResult?.get("message")?.asString ?: "Device coordinates retrieved"
+                        else "GPS coordinates unavailable.",
+                        method = "location_manager_readback"
                     )
                 }
 
@@ -237,6 +268,38 @@ object ExecutionVerifier {
                         else "Clock ko request bheji. Alarm schedule confirm nahi hua.", "next_alarm_clock")
                 }
                 "set_timer" -> VerificationEvidence(false, "Clock ko timer request bheji.", "timer_dispatch")
+                "remember_fact", "forget_fact" -> {
+                    val key = arguments.get("key")?.asString?.trim().orEmpty()
+                    val expected = arguments.get("value")?.asString?.trim()?.takeIf { it.isNotEmpty() }
+                    val actual = com.aura.assistant.ai.IshaMemoryManager.recallMemory(context, key)
+                    val verified = status == "success" && key.isNotEmpty() &&
+                        if (toolName == "forget_fact") actual == null else expected != null && actual == expected
+                    VerificationEvidence(verified, if (verified) "Saved fact state checked." else "Saved fact state could not be confirmed.",
+                        "local_fact_readback")
+                }
+                "create_reminder" -> {
+                    val reminderId = executionResult?.get("reminder_id")?.asString?.trim().orEmpty()
+                    val saved = com.aura.assistant.autonomy.LocalReminders.all(context).any { it.id == reminderId }
+                    VerificationEvidence(
+                        verified = status == "success" && reminderId.isNotEmpty() && saved,
+                        observedState = if (saved) "Local reminder persisted on device." else "Local reminder could not be verified on device.",
+                        method = "local_reminder_readback"
+                    )
+                }
+                "schedule_message_task" -> {
+                    val taskId = executionResult?.get("task_id")?.asString?.trim().orEmpty()
+                    val savedAction = if (taskId.isNotEmpty()) {
+                        com.aura.assistant.autonomy.ScheduledActions.find(context, taskId)
+                    } else null
+                    val verified = status == "success" && savedAction != null &&
+                        savedAction.status == com.aura.assistant.autonomy.ScheduledActionStatus.SCHEDULED
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = if (verified) "Scheduled ${savedAction!!.channel.name} task persisted for ${savedAction.resolvedName}."
+                        else "Scheduled message task could not be verified on device.",
+                        method = "scheduled_action_readback"
+                    )
+                }
                 "search_files" -> {
                     val msg = executionResult?.get("message")?.asString ?: ""
                     val noMatch = msg.contains("nahi mili", ignoreCase = true) || msg.contains("no files", ignoreCase = true) || msg.contains("not found", ignoreCase = true)
@@ -246,11 +309,61 @@ object ExecutionVerifier {
                         method = "local_file_search_check"
                     )
                 }
-                "clear_notifications", "delete_whatsapp_media", "identify_caller",
+                "create_quick_note" -> {
+                    val resolvedTitle = executionResult?.get("title")?.asString?.trim()
+                        ?: arguments.get("title")?.asString?.trim().orEmpty()
+                    val expectedText = executionResult?.get("note_text")?.asString
+                        ?: arguments.get("note_text")?.asString
+                        ?: arguments.get("content")?.asString
+                        ?: arguments.get("text")?.asString
+                    val actual = if (resolvedTitle.isNotEmpty()) {
+                        com.aura.assistant.ai.IshaMemoryManager.recallMemory(context, "note_$resolvedTitle")
+                    } else null
+                    val verified = status == "success" && resolvedTitle.isNotEmpty() && actual != null &&
+                        (expectedText == null || actual == expectedText.trim())
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = if (verified) "Local note '$resolvedTitle' persisted in ISHA memory."
+                        else "Local note could not be verified in memory.",
+                        method = "local_note_readback"
+                    )
+                }
+                "write_local_file" -> {
+                    val filePath = executionResult?.get("file_path")?.asString?.trim().orEmpty()
+                    val file = if (filePath.isNotEmpty()) java.io.File(filePath) else null
+                    val exists = file != null && file.exists() && file.isFile
+                    val expectedSize = executionResult?.get("file_size_bytes")?.takeIf { it.isJsonPrimitive }?.asLong
+                    val sizeOk = exists && (expectedSize == null || file!!.length() == expectedSize)
+                    VerificationEvidence(
+                        verified = status == "success" && sizeOk,
+                        observedState = if (sizeOk) "Local file verified on disk at $filePath (${file!!.length()} bytes)"
+                        else "Written file could not be verified on disk.",
+                        method = "local_file_disk_readback"
+                    )
+                }
+                "open_local_file" -> {
+                    val opened = executionResult?.get("opened")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+                    VerificationEvidence(
+                        verified = status == "success" && opened,
+                        observedState = if (opened) executionResult?.get("message")?.asString ?: "Local file viewer opened"
+                        else "File viewer open status unconfirmed.",
+                        method = "local_file_open_intent"
+                    )
+                }
+                "execute_code" -> {
+                    val hasOutput = executionResult?.has("result") == true || executionResult?.has("output") == true
+                    VerificationEvidence(
+                        verified = status == "success" && hasOutput,
+                        observedState = if (hasOutput) "On-device JavaScript execution completed"
+                        else "On-device execution returned no output.",
+                        method = "js_sandbox_eval_readback"
+                    )
+                }
+                "clear_notifications", "delete_whatsapp_media",
                 "open_system_settings", "set_navigation_mode", "manage_app_storage",
                 "install_store_app", "show_recent_media", "empty_recycle_bin",
                 "add_calendar_event", "send_email", "emergency_sos",
-                "create_quick_note", "remember_fact", "teach_command_rule", "perform_app_action",
+                "teach_command_rule", "perform_app_action",
                 "delete_file", "share_media", "youtube_interact", "cross_app_workflow" -> {
                     VerificationEvidence(false, "Action ka final result confirm nahi hua.", "dispatch_only")
                 }
@@ -272,6 +385,11 @@ object ExecutionVerifier {
     private fun verifyVolume(context: Context, args: JsonObject): VerificationEvidence {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return VerificationEvidence(verified = false, method = "audio_manager_unavailable")
+        args.get("_media_volume_step")?.asInt?.let { expected ->
+            val actual = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            return VerificationEvidence(actual == expected, "Media volume step $actual (expected $expected)",
+                "AudioManager.getStreamVolume")
+        }
         val expectedPercent = (args.get("level_percent") ?: args.get("percent") ?: args.get("level"))?.asInt ?: return VerificationEvidence(verified = false)
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -608,8 +726,8 @@ object ExecutionVerifier {
 
     private fun verifyTypeText(context: Context, args: JsonObject, executionResult: JsonObject?): VerificationEvidence {
         val status = executionResult?.get("status")?.asString
-        if (status == "error") {
-            val msg = executionResult.get("message")?.asString ?: "Typing failed"
+        if (status in setOf("error", "failed", "blocked", "not_found")) {
+            val msg = executionResult?.get("message")?.asString ?: "Typing failed"
             return VerificationEvidence(verified = false, observedState = msg, method = "type_status_check")
         }
 
@@ -623,10 +741,8 @@ object ExecutionVerifier {
         }
 
         val expectedText = args.get("text")?.asString ?: args.get("message")?.asString ?: ""
-        val root = a11y.rootInActiveWindow
-        if (root != null && expectedText.isNotBlank()) {
-            val hasText = hasTextInActiveNodes(root, expectedText.take(15).lowercase())
-            if (hasText) {
+        if (expectedText.isNotBlank()) {
+            if (a11y.hasExactEditableText(expectedText)) {
                 return VerificationEvidence(
                     verified = true,
                     observedState = "Text verified in focused input field",
@@ -640,26 +756,6 @@ object ExecutionVerifier {
             observedState = "Typing dispatched to screen field",
             method = "type_dispatch_observed"
         )
-    }
-
-    private fun hasTextInActiveNodes(root: AccessibilityNodeInfo, snippet: String): Boolean {
-        return try {
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(root)
-            var count = 0
-            while (queue.isNotEmpty() && count < 50) {
-                val node = queue.removeFirst()
-                count++
-                val text = node.text?.toString()?.lowercase() ?: ""
-                if (text.contains(snippet)) return true
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
-                }
-            }
-            false
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private fun verifyChatOnWhatsapp(context: Context, args: JsonObject, executionResult: JsonObject?): VerificationEvidence {

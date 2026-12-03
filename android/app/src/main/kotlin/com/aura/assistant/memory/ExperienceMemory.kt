@@ -48,6 +48,7 @@ object ExperienceMemory {
      * Records a lesson from a tool execution outcome or training corpus seed.
      * Deduplicates and respects per-tool + total capacity limits.
      */
+    @Synchronized
     fun recordLesson(context: Context, toolName: String, success: Boolean, lesson: String) {
         if (lesson.isBlank() || toolName.isBlank()) return
 
@@ -83,6 +84,38 @@ object ExperienceMemory {
                 )
             )
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Records condensed, deduplicated failure causes and slow-latency warnings from live executions
+     * so repeated failure classes stay visible across sessions without flooding the prompt.
+     */
+    fun recordExecutionLesson(
+        context: Context,
+        toolName: String,
+        success: Boolean,
+        durationMs: Long,
+        evidenceMethod: String?,
+        failureReason: String?
+    ) {
+        if (toolName.isBlank()) return
+        try {
+            if (!success) {
+                val clean = failureReason?.trim().orEmpty()
+                if (clean.isBlank() || clean.contains("action_dispatched_unverified", ignoreCase = true)) return
+                val category = when {
+                    clean.contains("timeout", ignoreCase = true) -> "timeout"
+                    clean.contains("permission", ignoreCase = true) || clean.contains("denied", ignoreCase = true) -> "permission"
+                    clean.contains("network", ignoreCase = true) || clean.contains("http", ignoreCase = true) -> "network"
+                    clean.contains("contact", ignoreCase = true) || clean.contains("recipient", ignoreCase = true) -> "recipient"
+                    else -> "execution"
+                }
+                recordLesson(context, toolName, false, "Failure ($category): ${clean.take(120)}")
+            } else if (durationMs >= 8_000L) {
+                val method = evidenceMethod?.takeIf { it.isNotBlank() } ?: "direct"
+                recordLesson(context, toolName, true, "Slow execution (~${durationMs / 1000}s via $method); verify before timeout.")
+            }
+        } catch (_: Throwable) {}
     }
 
     /**

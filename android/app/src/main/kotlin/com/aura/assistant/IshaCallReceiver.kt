@@ -25,8 +25,7 @@ class IshaCallReceiver : BroadcastReceiver() {
 
             when (stateStr) {
                 TelephonyManager.EXTRA_STATE_RINGING -> {
-                    val (callerName, _) = IshaCallAnnouncerManager.resolveContactName(ctx, incomingNumber)
-                    IshaCallAnnouncerManager.onCallRinging(ctx, callerName, incomingNumber)
+                    IshaCallAnnouncerManager.onCallRinging(ctx, "", incomingNumber)
                 }
                 TelephonyManager.EXTRA_STATE_OFFHOOK,
                 TelephonyManager.EXTRA_STATE_IDLE -> {

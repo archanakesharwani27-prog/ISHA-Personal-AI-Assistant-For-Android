@@ -120,7 +120,7 @@ fun IshaMainScreen(
     val listState = rememberLazyListState()
     var editingPrompt by remember { mutableStateOf("") }
 
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     val groupedItems = remember(chatMessages) {
         val result = mutableListOf<ChatUiItem>()
@@ -142,8 +142,8 @@ fun IshaMainScreen(
         result
     }
 
-    // Auto-scroll on new messages or when keyboard opens - fast, non-blocking scrollToItem
-    LaunchedEffect(groupedItems.size, imeBottom) {
+    // Auto-scroll on new messages or when keyboard opens - settled boolean avoids per-frame IME thrashing
+    LaunchedEffect(groupedItems.size, isImeVisible) {
         if (groupedItems.isNotEmpty()) {
             listState.scrollToItem(groupedItems.size - 1)
         }

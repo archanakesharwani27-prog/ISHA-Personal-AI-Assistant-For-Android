@@ -102,6 +102,20 @@ class WakeWordService : Service(), SensorEventListener {
 
         const val ACTION_TTS_START = "com.aura.wake.TTS_START"  // Flutter → Kotlin: TTS started
         const val ACTION_TTS_END   = "com.aura.wake.TTS_END"    // Flutter → Kotlin: TTS finished
+
+        fun scheduleMorningUnlockReminder(
+            ctx: Context,
+            title: String,
+            message: String,
+            contact: String = ""
+        ) {
+            ctx.getSharedPreferences("aura_settings", Context.MODE_PRIVATE).edit()
+                .putBoolean("isha_morning_reminder_active", true)
+                .putString("isha_morning_reminder_title", title)
+                .putString("isha_morning_reminder_message", message)
+                .putString("isha_morning_reminder_contact", contact)
+                .apply()
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -677,28 +691,104 @@ class WakeWordService : Service(), SensorEventListener {
 
     private fun checkAndTriggerMorningReminder(ctx: Context) {
         try {
-            val prefs = ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            val isActive = prefs.getBoolean("flutter.aura_morning_reminder_active", false)
-            if (!isActive) return
+            val nativePrefs = ctx.getSharedPreferences("aura_settings", Context.MODE_PRIVATE)
+            val legacyPrefs = ctx.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val hasNative = nativePrefs.getBoolean("isha_morning_reminder_active", false)
+            val hasLegacy = legacyPrefs.getBoolean("flutter.aura_morning_reminder_active", false)
 
-            val title = prefs.getString("flutter.aura_morning_reminder_title", "Boss, Important Reminder! ☀️") ?: "Boss, Important Reminder! ☀️"
-            val message = prefs.getString("flutter.aura_morning_reminder_message", "Aapka scheduled reminder ready hai.") ?: "Aapka scheduled reminder ready hai."
-            val contact = prefs.getString("flutter.aura_morning_reminder_contact", "") ?: ""
+            if (hasNative || hasLegacy) {
+                val title = if (hasNative) {
+                    nativePrefs.getString("isha_morning_reminder_title", "Boss, Important Reminder! ☀️")
+                        ?: "Boss, Important Reminder! ☀️"
+                } else {
+                    legacyPrefs.getString("flutter.aura_morning_reminder_title", "Boss, Important Reminder! ☀️")
+                        ?: "Boss, Important Reminder! ☀️"
+                }
+                val message = if (hasNative) {
+                    nativePrefs.getString("isha_morning_reminder_message", "Aapka scheduled reminder ready hai.")
+                        ?: "Aapka scheduled reminder ready hai."
+                } else {
+                    legacyPrefs.getString("flutter.aura_morning_reminder_message", "Aapka scheduled reminder ready hai.")
+                        ?: "Aapka scheduled reminder ready hai."
+                }
+                val contact = if (hasNative) {
+                    nativePrefs.getString("isha_morning_reminder_contact", "") ?: ""
+                } else {
+                    legacyPrefs.getString("flutter.aura_morning_reminder_contact", "") ?: ""
+                }
 
-            // Reset active flag so it doesn't repeat on subsequent unlocks today
-            prefs.edit().putBoolean("flutter.aura_morning_reminder_active", false).apply()
+                if (hasNative) {
+                    nativePrefs.edit().putBoolean("isha_morning_reminder_active", false).apply()
+                }
+                if (hasLegacy) {
+                    legacyPrefs.edit().putBoolean("flutter.aura_morning_reminder_active", false).apply()
+                }
 
-            Log.i(TAG, "Triggering morning unlock reminder: $title")
+                Log.i(TAG, "Triggering morning unlock reminder: $title")
+                showMorningReminderNotification(ctx, title, message, contact)
+                if (Settings.canDrawOverlays(ctx)) {
+                    IshaDynamicIsland.show(ctx, "morning_reminder")
+                }
+                return
+            }
 
-            // 1. Post rich heads-up notification with 1-tap WhatsApp action
-            showMorningReminderNotification(ctx, title, message, contact)
-
-            // 2. Also trigger Dynamic Island overlay if overlay permission is active
-            if (Settings.canDrawOverlays(ctx)) {
-                IshaDynamicIsland.show(ctx, "morning_reminder")
+            // Also surface today's calendar schedule once per morning unlock (6 AM - 10 AM)
+            val cal = java.util.Calendar.getInstance()
+            val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            val todayKey = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(cal.time)
+            if (nativePrefs.getBoolean("morning_calendar_enabled", false) && hour in 6..10 &&
+                nativePrefs.getString("last_morning_calendar_date", "") != todayKey) {
+                val hasCalPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                    ctx, android.Manifest.permission.READ_CALENDAR
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (hasCalPerm) {
+                    val events = queryTodayCalendarTitles(ctx)
+                    if (events.isNotEmpty()) {
+                        nativePrefs.edit().putString("last_morning_calendar_date", todayKey).apply()
+                        val summary = events.joinToString("\n• ", prefix = "• ")
+                        showMorningReminderNotification(ctx, "Good morning Boss! Aaj ka schedule ☀️", summary, "")
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error checking morning reminder", e)
+        }
+    }
+
+    private fun queryTodayCalendarTitles(ctx: Context): List<String> {
+        val titles = mutableListOf<String>()
+        return try {
+            val startOfDay = java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+            }.timeInMillis
+            val endOfDay = startOfDay + 24L * 60L * 60L * 1000L
+            val builder = android.provider.CalendarContract.Instances.CONTENT_URI.buildUpon()
+            android.content.ContentUris.appendId(builder, startOfDay)
+            android.content.ContentUris.appendId(builder, endOfDay)
+            ctx.contentResolver.query(
+                builder.build(),
+                arrayOf(
+                    android.provider.CalendarContract.Instances.TITLE,
+                    android.provider.CalendarContract.Instances.BEGIN
+                ),
+                null,
+                null,
+                "${android.provider.CalendarContract.Instances.BEGIN} ASC"
+            )?.use { cursor ->
+                val timeFmt = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
+                while (cursor.moveToNext() && titles.size < 4) {
+                    val title = cursor.getString(0)?.trim().orEmpty()
+                    val begin = cursor.getLong(1)
+                    if (title.isNotBlank()) {
+                        titles.add("$title (${timeFmt.format(java.util.Date(begin))})")
+                    }
+                }
+            }
+            titles
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 

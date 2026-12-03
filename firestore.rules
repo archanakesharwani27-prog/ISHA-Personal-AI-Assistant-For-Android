@@ -89,5 +89,21 @@ service cloud.firestore {
           paired(request.resource.data.source, request.resource.data.target);
       }
     }
+
+    // Opt-in privacy-preserving community caller directory (`get` per number only; no `list` dumps).
+    match /caller_directory/{digits} {
+      function validCallerEntry(d) {
+        return d.keys().hasOnly(['number', 'label', 'category', 'spamVotes', 'updatedBy', 'updatedAt']) &&
+          digits.matches('^[0-9]{7,15}$') &&
+          d.number is string && d.number.size() >= 7 && d.number.size() <= 20 &&
+          d.label is string && d.label.size() <= 120 &&
+          d.category is string && d.category.size() > 0 && d.category.size() <= 48 &&
+          d.spamVotes is int && d.spamVotes >= 0 && d.spamVotes <= 100000 &&
+          d.updatedBy == request.auth.uid &&
+          d.updatedAt == request.time;
+      }
+      allow get: if request.auth != null;
+      allow create, update: if request.auth != null && validCallerEntry(request.resource.data);
+    }
   }
 }

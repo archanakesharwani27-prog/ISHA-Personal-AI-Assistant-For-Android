@@ -67,7 +67,9 @@ object ExecutionEngine {
         context: Context,
         scope: CoroutineScope,
         callId: String = "",
-        retryPolicy: RetryPolicy = RetryPolicy.DEFAULT
+        retryPolicy: RetryPolicy = RetryPolicy.DEFAULT,
+        allowVoiceModelConfirmation: Boolean = false,
+        recentPrompt: String? = null
     ): ToolResult {
         val toolContext = ToolContext(
             applicationContext = context,
@@ -90,7 +92,13 @@ object ExecutionEngine {
         }
 
         // ── Stage 3: AUTHORIZE ──────────────────────────────────────────
-        val policyDecision = com.aura.assistant.security.PolicyEngine.evaluate(tool.name, tool.riskLevel)
+        val policyAssessment = com.aura.assistant.security.PolicyEngine.assess(
+            toolName = tool.name,
+            riskLevel = tool.riskLevel,
+            arguments = arguments,
+            recentPrompt = recentPrompt
+        )
+        val policyDecision = policyAssessment.decision
         if (policyDecision == com.aura.assistant.security.PolicyDecision.DENY_UNSAFE) {
             Log.e(TAG, "Tool '${tool.name}' denied by PolicyEngine (CRITICAL risk).")
             return ToolResult.denied(tool.id, "Security policy denied critical/unsafe action '${tool.name}'.")
@@ -102,29 +110,41 @@ object ExecutionEngine {
         }
         if (policyDecision == com.aura.assistant.security.PolicyDecision.REQUIRE_CONFIRMATION ||
             auth == AuthorizationResult.NEEDS_CONFIRMATION) {
-            val prompt = buildString {
+            val prompt = policyAssessment.clarificationPrompt ?: buildString {
                 append(tool.name.replace('_', ' '))
                 arguments.entrySet().filter { it.key != "confirmed" && !it.value.isJsonNull }.forEach { (key, value) ->
                     append("\n${key.replace('_', ' ')}: ")
                     append(if (value.isJsonPrimitive) value.asString else value.toString())
                 }
             }
-            val approved = confirmationLock.withLock {
-                val decision = CompletableDeferred<Boolean>()
-                com.aura.assistant.security.ConfirmationEngine.request(
-                    toolName = tool.name, promptText = prompt,
-                    onConfirm = { decision.complete(true) }, onCancel = { decision.complete(false) }
-                )
-                try {
-                    withTimeoutOrNull(25_000L) { decision.await() }
-                } finally {
-                    if (!decision.isCompleted) com.aura.assistant.security.ConfirmationEngine.cancel()
+            if (allowVoiceModelConfirmation) {
+                if (!com.aura.assistant.security.ConfirmationEngine.consumeVoiceApproval(tool.name, arguments)) {
+                    com.aura.assistant.security.ConfirmationEngine.armVoiceConfirmation(tool.name, arguments, prompt)
+                    return ToolResult(
+                        toolId = tool.id,
+                        callId = callId,
+                        status = ToolStatus.NEEDS_CONFIRMATION,
+                        message = prompt
+                    )
                 }
-            }
-            if (approved != true) {
-                return ToolResult(toolId = tool.id, callId = callId,
-                    status = if (approved == false) ToolStatus.CANCELLED else ToolStatus.NEEDS_CONFIRMATION,
-                    message = if (approved == false) "Action cancelled." else "Open ISHA to confirm the requested action.")
+            } else {
+                val approved = confirmationLock.withLock {
+                    val decision = CompletableDeferred<Boolean>()
+                    com.aura.assistant.security.ConfirmationEngine.request(
+                        toolName = tool.name, promptText = prompt,
+                        onConfirm = { decision.complete(true) }, onCancel = { decision.complete(false) }
+                    )
+                    try {
+                        withTimeoutOrNull(25_000L) { decision.await() }
+                    } finally {
+                        if (!decision.isCompleted) com.aura.assistant.security.ConfirmationEngine.cancel()
+                    }
+                }
+                if (approved != true) {
+                    return ToolResult(toolId = tool.id, callId = callId,
+                        status = if (approved == false) ToolStatus.CANCELLED else ToolStatus.NEEDS_CONFIRMATION,
+                        message = if (approved == false) "Action cancelled." else "Open ISHA to confirm the requested action.")
+                }
             }
         }
 
@@ -223,6 +243,12 @@ object ExecutionEngine {
             currentBackoff = (currentBackoff * retryPolicy.backoffMultiplier).toLong()
         }
 
+        val fallbackResult = attemptSafeFallback(context, tool.name, arguments, scope, callId, lastResult)
+        if (fallbackResult != null) {
+            recordLearning(context, tool, arguments, fallbackResult, fallbackResult.status == ToolStatus.SUCCESS)
+            return fallbackResult
+        }
+
         val finalResult = lastResult ?: ToolResult.failure(
             toolId = tool.id,
             message = "Tool '${tool.name}' failed after $attempts attempts.",
@@ -233,6 +259,33 @@ object ExecutionEngine {
         return finalResult
     }
 
+    private suspend fun attemptSafeFallback(
+        context: Context,
+        toolName: String,
+        arguments: JsonObject,
+        scope: CoroutineScope,
+        callId: String,
+        failedResult: ToolResult?
+    ): ToolResult? {
+        if (failedResult?.status == ToolStatus.SUCCESS) return null
+        val fallbackName = when (toolName) {
+            "web_search" -> if (arguments.has("query")) "search_internet" else null
+            else -> null
+        } ?: return null
+
+        val fallbackTool = ToolRegistry.getTool(fallbackName) ?: return null
+        Log.w(TAG, "Recovering '$toolName' via safe fallback tool '$fallbackName'")
+        val fallbackExec = execute(
+            tool = fallbackTool,
+            arguments = arguments.deepCopy(),
+            context = context,
+            scope = scope,
+            callId = callId,
+            retryPolicy = RetryPolicy(maxRetries = 0)
+        )
+        return if (fallbackExec.status == ToolStatus.SUCCESS) fallbackExec else null
+    }
+
     private fun recordLearning(
         context: Context,
         tool: AuraTool,
@@ -240,7 +293,18 @@ object ExecutionEngine {
         result: ToolResult,
         success: Boolean
     ) {
+        val reason = result.error?.message ?: result.message
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
+                com.aura.assistant.memory.ExperienceMemory.recordExecutionLesson(
+                    context = context,
+                    toolName = tool.name,
+                    success = success && result.evidence?.verified != false,
+                    durationMs = result.durationMs,
+                    evidenceMethod = result.evidence?.method,
+                    failureReason = reason
+                )
+            } catch (_: Throwable) {}
             try {
                 AuraExperienceDatabase.getInstance(context).recordExecution(
                     ExperienceRecord(
@@ -250,11 +314,11 @@ object ExecutionEngine {
                         arguments = arguments.toString(),
                         executionStatus = result.status.name,
                         verificationStatus = if (result.evidence?.verified == true) "VERIFIED_SUCCESS" else "UNVERIFIED",
-                        failureReason = result.error?.message ?: result.message,
+                        failureReason = reason,
                         latencyMs = result.durationMs
                     )
                 )
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 
@@ -270,9 +334,12 @@ object ExecutionEngine {
         toolName: String,
         arguments: JsonObject,
         scope: CoroutineScope = CoroutineScope(kotlinx.coroutines.Dispatchers.IO),
-        callId: String = ""
+        callId: String = "",
+        allowVoiceModelConfirmation: Boolean = false,
+        recentPrompt: String? = null
     ): JsonObject {
         val (normalizedName, normalizedArgs) = com.aura.assistant.ai.IshaToolRegistry.normalizeToolCall(toolName, arguments.deepCopy())
+        normalizedArgs.remove("_media_volume_step")
         if (normalizedName == "set_volume" && normalizedArgs.has("relative_direction")) {
             val audio = context.getSystemService(android.media.AudioManager::class.java)
             val stream = android.media.AudioManager.STREAM_MUSIC
@@ -283,7 +350,7 @@ object ExecutionEngine {
             }
             val change = normalizedArgs.remove("relative_direction").asInt.coerceIn(-1, 1)
             val target = (audio.getStreamVolume(stream) + change).coerceIn(0, max)
-            normalizedArgs.addProperty("level_percent", (target * 100 + max - 1) / max)
+            normalizedArgs.addProperty("_media_volume_step", target)
         }
         normalizedArgs.remove("confirmed")
         com.aura.assistant.ai.IshaToolRegistry.bindLocalRecipient(context, normalizedName, normalizedArgs)?.let { return it }
@@ -295,7 +362,9 @@ object ExecutionEngine {
             context = context,
             scope = scope,
             callId = callId,
-            retryPolicy = policy
+            retryPolicy = policy,
+            allowVoiceModelConfirmation = allowVoiceModelConfirmation,
+            recentPrompt = recentPrompt
         )
 
         val output = JsonObject()
@@ -338,6 +407,13 @@ object ExecutionEngine {
                 output.addProperty("message", toolResult.message)
                 output.addProperty("tool_name", toolName)
                 output.addProperty("requires_confirmation", true)
+                output.addProperty(
+                    "_task_guidance",
+                    "CRITICAL CONFIRMATION REQUIRED: Sensitive action '$toolName' is PAUSED and NOT executed yet (${toolResult.message}). " +
+                        "Ask Boss briefly in natural Hindi/Hinglish to confirm the exact action, and DO NOT claim it succeeded. " +
+                        "As soon as Boss says Haan/Yes/Kar do, IMMEDIATELY call '$toolName' again with the same parameters. " +
+                        "If Boss says Nahi/Cancel, confirm cancellation without calling the tool again."
+                )
             }
             ToolStatus.UNAVAILABLE -> {
                 output.addProperty("status", "error")

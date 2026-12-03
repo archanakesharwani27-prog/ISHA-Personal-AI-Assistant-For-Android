@@ -62,7 +62,8 @@ object IshaCrossDeviceBridge {
     private var inbox: ListenerRegistration? = null
     private var initialized = false
     private val myId get() = IshaDeviceRegistry.getDeviceId()
-    private val uid get() = FirebaseAuth.getInstance().currentUser?.takeUnless { it.isAnonymous }?.uid
+    private val uid get() = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+        ?.takeUnless { it.isAnonymous }?.uid
         ?.takeIf { it == IshaAuthManager.sessionState.value.uid }
     private val db get() = FirebaseFirestore.getInstance()
     private val _activity = MutableStateFlow<List<String>>(emptyList())
@@ -167,6 +168,7 @@ object IshaCrossDeviceBridge {
     @Synchronized
     fun init(context: Context) {
         if (initialized) return
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) return
         initialized = true
         val app = context.applicationContext
         app.getSharedPreferences("cross_device_creds", Context.MODE_PRIVATE).edit().clear().apply()

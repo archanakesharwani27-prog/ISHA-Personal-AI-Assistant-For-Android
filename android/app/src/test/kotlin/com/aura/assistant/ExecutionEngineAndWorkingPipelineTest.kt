@@ -151,4 +151,116 @@ class ExecutionEngineAndWorkingPipelineTest {
             assertTrue("Tool '$name' must be supported in Live Voice mode", IshaToolRouter.isToolSupportedInLiveVoice(name))
         }
     }
+
+    @Test
+    fun testHandsFreeVoiceConfirmationFlowPreventsFalseExecutionAndUnlocksOnYes() = runBlocking {
+        ConfirmationEngine.disarmVoiceConfirmation()
+        val dummyContext = ContextWrapper(null)
+        val execCount = AtomicInteger(0)
+
+        val sensitiveTool = object : IshaTool {
+            override val id = "test_sensitive_sms"
+            override val name = "send_sms"
+            override val description = "Synthetic high-impact SMS tool"
+            override val category = ToolCategory.COMMUNICATION
+            override val riskLevel = com.aura.assistant.tools.RiskLevel.HIGH
+
+            override suspend fun execute(arguments: JsonObject, context: ToolContext): ToolResult {
+                execCount.incrementAndGet()
+                return ToolResult.success(id, "SMS dispatched to ${arguments.get("phone_number")?.asString}")
+            }
+        }
+
+        val args = JsonObject().apply {
+            addProperty("phone_number", "+919876543210")
+            addProperty("message", "Main aa raha hoon")
+        }
+
+        // 1. First voice attempt must pause for verbal confirmation without executing.
+        val first = ExecutionEngine.execute(
+            tool = sensitiveTool,
+            arguments = args,
+            context = dummyContext,
+            scope = CoroutineScope(Dispatchers.IO),
+            allowVoiceModelConfirmation = true
+        )
+        assertEquals(ToolStatus.NEEDS_CONFIRMATION, first.status)
+        assertEquals(0, execCount.get())
+        assertTrue(ConfirmationEngine.hasActiveConfirmation())
+
+        // 2. Unrelated words containing "no" inside a longer word must NOT disarm, negative words MUST disarm.
+        assertFalse(ConfirmationEngine.recordVoiceTranscription("notification message"))
+        assertTrue(ConfirmationEngine.hasActiveConfirmation())
+        assertFalse(ConfirmationEngine.recordVoiceTranscription("nahi cancel kar do"))
+        assertFalse(ConfirmationEngine.hasActiveConfirmation())
+
+        // 3. Re-arm, then approve via Hindi/Hinglish speech; consume once only.
+        val second = ExecutionEngine.execute(
+            tool = sensitiveTool,
+            arguments = args,
+            context = dummyContext,
+            scope = CoroutineScope(Dispatchers.IO),
+            allowVoiceModelConfirmation = true
+        )
+        assertEquals(ToolStatus.NEEDS_CONFIRMATION, second.status)
+        assertTrue(ConfirmationEngine.recordVoiceTranscription("haan bhej do"))
+
+        val approvedRun = ExecutionEngine.execute(
+            tool = sensitiveTool,
+            arguments = args,
+            context = dummyContext,
+            scope = CoroutineScope(Dispatchers.IO),
+            allowVoiceModelConfirmation = true
+        )
+        assertEquals(ToolStatus.SUCCESS, approvedRun.status)
+        assertEquals(1, execCount.get())
+
+        // 4. Subsequent replay without fresh confirmation must require confirmation again.
+        val replay = ExecutionEngine.execute(
+            tool = sensitiveTool,
+            arguments = args,
+            context = dummyContext,
+            scope = CoroutineScope(Dispatchers.IO),
+            allowVoiceModelConfirmation = true
+        )
+        assertEquals(ToolStatus.NEEDS_CONFIRMATION, replay.status)
+        assertEquals(1, execCount.get())
+        ConfirmationEngine.disarmVoiceConfirmation()
+    }
+
+    @Test
+    fun testLocalCommandPlannerCoversHindiHinglishAndMultiStepOfflineControls() {
+        val alarmHindi = com.aura.assistant.brain.LocalCommandPlanner.parse("Kal subah saat baje ka alarm laga do")
+        assertNotNull(alarmHindi)
+        assertEquals("create_alarm", alarmHindi!!.single().name)
+        assertEquals(7, alarmHindi.single().arguments.get("hour").asInt)
+        assertTrue(alarmHindi.single().arguments.get("tomorrow").asBoolean)
+
+        val timerHindi = com.aura.assistant.brain.LocalCommandPlanner.parse("तीन मिनट का टाइमर लगाओ")
+        assertNotNull(timerHindi)
+        assertEquals("set_timer", timerHindi!!.single().name)
+        assertEquals(180, timerHindi.single().arguments.get("seconds").asInt)
+
+        val compound = com.aura.assistant.brain.LocalCommandPlanner.parse(
+            "Brightness 30% kar do, DND on karo aur phir camera kholo"
+        )
+        assertNotNull(compound)
+        assertEquals(3, compound!!.size)
+        assertEquals("set_brightness", compound[0].name)
+        assertEquals(30, compound[0].arguments.get("level_percent").asInt)
+        assertFalse(compound[0].dependsOnPrevious)
+        assertEquals("set_dnd", compound[1].name)
+        assertTrue(compound[1].arguments.get("enable").asBoolean)
+        assertFalse(compound[1].dependsOnPrevious)
+        assertEquals("open_camera", compound[2].name)
+        assertTrue(compound[2].dependsOnPrevious)
+
+        // Question about WiFi must NOT hijack into toggle_wifi
+        assertNull(com.aura.assistant.brain.LocalCommandPlanner.parse("wifi ka password kya hai"))
+
+        val mediaPause = com.aura.assistant.brain.LocalCommandPlanner.parse("Music pause karo")
+        assertNotNull(mediaPause)
+        assertEquals("media_control", mediaPause!!.single().name)
+        assertEquals("pause", mediaPause.single().arguments.get("action").asString)
+    }
 }
