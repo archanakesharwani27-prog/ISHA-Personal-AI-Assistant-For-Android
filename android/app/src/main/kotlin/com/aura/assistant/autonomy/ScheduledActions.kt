@@ -27,6 +27,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -61,7 +62,8 @@ data class ScheduledAction(
     val repeatDays: Int = 0,
     val status: ScheduledActionStatus = ScheduledActionStatus.SCHEDULED,
     val lastStatusReason: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val fallbackToSms: Boolean = false
 )
 
 data class PreflightCheck(
@@ -191,6 +193,25 @@ object ScheduledActions {
 
     fun parseDueMillis(dueTimeRaw: String, dayOffset: Int = 0, nowMillis: Long = System.currentTimeMillis()): Long? {
         val raw = dueTimeRaw.trim().lowercase(Locale.ROOT)
+        if (raw.isBlank()) return null
+
+        // Relative durations first (e.g. "+1 min", "1 minute baad", "in 2 minutes", "30 sec")
+        val relRegex = Regex(
+            """^(?:(?:in|after)\s+)?\+?(\d{1,4})\s*(sec|secs|second|seconds|s|min|mins|minute|minutes|m|hr|hrs|hour|hours|h|ghanta|ghante)\s*(?:baad|bad|mein|me|ke\s+baad)?$""",
+            RegexOption.IGNORE_CASE
+        )
+        relRegex.find(raw)?.let { rm ->
+            val qty = rm.groupValues[1].toLongOrNull() ?: return null
+            if (qty <= 0L) return null
+            val unit = rm.groupValues[2].lowercase(Locale.ROOT)
+            val stepMs = when {
+                unit.startsWith("s") -> 1_000L
+                unit.startsWith("h") || unit.startsWith("ghant") -> 3_600_000L
+                else -> 60_000L
+            }
+            return nowMillis + qty * stepMs + (dayOffset.toLong().coerceAtLeast(0L) * 86_400_000L)
+        }
+
         val normalized = when {
             raw.contains("midnight") || raw.contains("aadhi raat") || raw.contains("mid night") -> "00:00"
             else -> raw
@@ -291,26 +312,38 @@ object ScheduledActions {
         if (item.status != ScheduledActionStatus.SCHEDULED) return
 
         val km = context.getSystemService(KeyguardManager::class.java)
+        val pm = context.getSystemService(android.os.PowerManager::class.java)
+        // Wake screen and dismiss swipe-only lock automatically so screen-off doesn't block scheduled tasks.
+        if (item.channel == ScheduledChannel.WHATSAPP && (pm?.isInteractive == false || (km?.isKeyguardLocked == true && km.isDeviceSecure == false))) {
+            com.aura.assistant.ai.IshaDeviceAutomationHelper.wakeAndUnlockIfNeeded(context)
+            kotlinx.coroutines.delay(400L)
+        }
         val locked = km?.isKeyguardLocked == true
         val a11yActive = IshaAccessibilityService.instance != null || AuraAccessibilityService.instance != null
         val online = isNetworkOnline(context)
         val smsPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
 
-        val (blockedStatus, reason) = checkTriggerReadiness(item.channel, locked, a11yActive, online, smsPerm)
+        // Background SMS fallback if WhatsApp was explicitly opted-in to fallback while PIN-locked.
+        val effectiveSmsFallback = item.channel == ScheduledChannel.WHATSAPP && item.fallbackToSms &&
+            smsPerm && (locked || !a11yActive || !online)
+        val dispatchChannel = if (effectiveSmsFallback) ScheduledChannel.SMS else item.channel
+
+        val (blockedStatus, reason) = checkTriggerReadiness(dispatchChannel, locked, a11yActive, online, smsPerm)
         if (blockedStatus != null) {
             save(context, item.copy(status = blockedStatus, lastStatusReason = reason))
             postActionableNotification(context, item, reason)
             return
         }
 
-        if (item.channel == ScheduledChannel.SMS) {
+        if (dispatchChannel == ScheduledChannel.SMS) {
+            val cleanNumber = item.phoneNumber.filter { it.isDigit() || it == '+' }
             val smsSent = try {
                 val smsMgr = if (Build.VERSION.SDK_INT >= 31) {
                     context.getSystemService(SmsManager::class.java)
                 } else {
                     @Suppress("DEPRECATION") SmsManager.getDefault()
                 }
-                smsMgr?.sendTextMessage(item.phoneNumber, null, item.messageText, null, null)
+                smsMgr?.sendTextMessage(cleanNumber, null, item.messageText, null, null)
                 true
             } catch (e: Exception) {
                 save(context, item.copy(status = ScheduledActionStatus.FAILED, lastStatusReason = e.message ?: "SMS send error"))
@@ -318,7 +351,13 @@ object ScheduledActions {
                 false
             }
             if (smsSent) {
-                save(context, item.copy(status = ScheduledActionStatus.SENT, lastStatusReason = "SMS dispatched via SmsManager"))
+                val okReason = if (effectiveSmsFallback) {
+                    "Phone locked/offline tha; background SMS fallback se $cleanNumber par bhej diya"
+                } else {
+                    "SMS dispatched via SmsManager to $cleanNumber"
+                }
+                save(context, item.copy(status = ScheduledActionStatus.SENT, lastStatusReason = okReason))
+                postActionableNotification(context, item, okReason)
                 rescheduleIfRepeating(context, item)
             }
             return
@@ -343,8 +382,43 @@ object ScheduledActions {
         val statusStr = toolRes.get("status")?.asString.orEmpty()
         val msgStr = toolRes.get("message")?.asString.orEmpty()
         if (statusStr == "success") {
-            save(context, item.copy(status = ScheduledActionStatus.SENT, lastStatusReason = msgStr.ifBlank { "WhatsApp flow executed" }))
-            rescheduleIfRepeating(context, item)
+            val a11y = IshaAccessibilityService.instance
+            if (a11y != null) {
+                val deadline = System.currentTimeMillis() + 8_200L
+                while (System.currentTimeMillis() < deadline &&
+                    a11y.lastWhatsappPreFilledSendState == "pending"
+                ) {
+                    delay(300L)
+                }
+                val a11yState = a11y.lastWhatsappPreFilledSendState
+                if (a11yState == "sent") {
+                    save(
+                        context,
+                        item.copy(
+                            status = ScheduledActionStatus.SENT,
+                            lastStatusReason = "WhatsApp chat khulkar Send verify hua."
+                        )
+                    )
+                    rescheduleIfRepeating(context, item)
+                } else {
+                    val failReason = when (a11yState) {
+                        "not_in_chat_screen" ->
+                            "WhatsApp direct chat nahi khuli (ContactPicker/setup screen par ruka) — koi fake send nahi hua. Tap karke bhejein."
+                        "whatsapp_not_focused" ->
+                            "WhatsApp foreground mein open nahi ho paya ($a11yState). Tap karke bhejein."
+                        "timeout_no_send_button" ->
+                            "WhatsApp chat mein Send button detect nahi hua. Tap karke bhejein."
+                        else ->
+                            "WhatsApp auto-send verify nahi ho paya (state=$a11yState). Tap karke bhejein."
+                    }
+                    save(context, item.copy(status = ScheduledActionStatus.FAILED, lastStatusReason = failReason))
+                    postActionableNotification(context, item, failReason)
+                }
+            } else {
+                val failReason = "Accessibility service active na hone se WhatsApp Send verify nahi ho paya."
+                save(context, item.copy(status = ScheduledActionStatus.FAILED, lastStatusReason = failReason))
+                postActionableNotification(context, item, failReason)
+            }
         } else {
             val failReason = msgStr.ifBlank { "WhatsApp send complete nahi ho paya." }
             save(context, item.copy(status = ScheduledActionStatus.FAILED, lastStatusReason = failReason))
@@ -417,7 +491,8 @@ object ScheduledActions {
     private fun isNetworkOnline(context: Context): Boolean = try {
         val cm = context.getSystemService(ConnectivityManager::class.java)
         val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     } catch (_: Exception) {
         false
     }
@@ -439,6 +514,7 @@ object ScheduledActions {
     private val followupClock = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\s*(am|pm)?\b""", RegexOption.IGNORE_CASE)
     private val followupQuery = Regex("""\b(kitne baje|what time|kab scheduled|status kya)\b""", RegexOption.IGNORE_CASE)
     private val followupChange = Regex("""\b(kar do|kardo|change|update|shift|reschedule)\b""", RegexOption.IGNORE_CASE)
+    private val followupCancel = Regex("""\b(cancel|hatao|delete|band karo|mat bhejo|rok do)\b""", RegexOption.IGNORE_CASE)
     private val followupTopic = Regex("""\b(wish|birthday|message|msg|whatsapp|sms|scheduled)\b""", RegexOption.IGNORE_CASE)
     private val followupIgnore = setOf(
         "ki", "ka", "ko", "ke", "meri", "mera", "par", "pe", "hai", "baje", "karo",
@@ -446,13 +522,18 @@ object ScheduledActions {
         "message", "msg", "whatsapp", "sms", "am", "pm", "what", "time", "is", "the",
         "for", "change", "update", "shift", "reschedule", "please", "wala", "wali",
         "raat", "night", "shaam", "sham", "evening", "subah", "morning", "aaj", "kal",
-        "today", "tomorrow", "status", "kya"
+        "today", "tomorrow", "status", "kya", "cancel", "hatao", "delete", "band", "mat", "bhejo", "rok"
     )
 
     internal fun handleFollowup(context: Context, session: String, history: List<ChatMessage>, request: String): ReminderFollowup.Reply? =
-        handleFollowupPure(session, history, request, { all(context) }) { item, due ->
-            changeTime(context, item, due)
-        }
+        handleFollowupPure(
+            session = session,
+            history = history,
+            request = request,
+            actions = { all(context) },
+            changeDue = { item, due -> changeTime(context, item, due) },
+            cancelAction = { item -> cancel(context, item.id) }
+        )
 
     internal fun handleFollowupPure(
         session: String,
@@ -460,12 +541,22 @@ object ScheduledActions {
         request: String,
         actions: () -> List<ScheduledAction>,
         changeDue: (ScheduledAction, Long) -> Boolean
+    ): ReminderFollowup.Reply? = handleFollowupPure(session, history, request, actions, null, changeDue)
+
+    internal fun handleFollowupPure(
+        session: String,
+        history: List<ChatMessage>,
+        request: String,
+        actions: () -> List<ScheduledAction>,
+        cancelAction: ((ScheduledAction) -> Boolean)?,
+        changeDue: (ScheduledAction, Long) -> Boolean
     ): ReminderFollowup.Reply? {
         val text = request.trim().lowercase(Locale.ROOT)
         val clockMatch = followupClock.find(text)
-        val asking = followupQuery.containsMatchIn(text)
-        val editing = clockMatch != null && followupChange.containsMatchIn(text)
-        if (!asking && !editing) return null
+        val cancelling = followupCancel.containsMatchIn(text) && clockMatch == null
+        val asking = !cancelling && followupQuery.containsMatchIn(text)
+        val editing = !cancelling && clockMatch != null && followupChange.containsMatchIn(text)
+        if (!asking && !editing && !cancelling) return null
 
         val prevTool = history.lastOrNull {
             it.sessionId == session && it.role == MessageRole.TOOL &&
@@ -482,7 +573,8 @@ object ScheduledActions {
         } else emptySet()
         if (!followupTopic.containsMatchIn(text) && prevId == null && prevHintTerms.isEmpty()) return null
 
-        val words = Regex("""[\p{L}]+""").findAll(text).map { it.value }.filter { it !in followupIgnore }.toSet()
+        val textForWords = clockMatch?.let { text.replace(it.value, " ") } ?: text
+        val words = Regex("""[\p{L}\p{N}]+""").findAll(textForWords).map { it.value }.filter { it !in followupIgnore }.toSet()
         val list = actions().filter { it.status == ScheduledActionStatus.SCHEDULED }
         val topicWords = setOf("birthday", "wish").filter { it in text }.toSet()
         val matches = when {
@@ -499,8 +591,8 @@ object ScheduledActions {
             }
             words.isEmpty() && prevTool != null && list.size == 1 -> list
             else -> list.filter { action ->
-                val searchable = Regex("""[\p{L}]+""")
-                    .findAll("${action.title} ${action.resolvedName} ${action.recipientQuery}".lowercase(Locale.ROOT))
+                val searchable = Regex("""[\p{L}\p{N}]+""")
+                    .findAll("${action.title} ${action.resolvedName} ${action.recipientQuery} ${action.phoneNumber}".lowercase(Locale.ROOT))
                     .map { it.value }.toSet()
                 words.isNotEmpty() && words.all(searchable::contains)
             }
@@ -513,6 +605,13 @@ object ScheduledActions {
         }
         val item = matches.single()
         val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+        if (cancelling && cancelAction != null) {
+            return if (cancelAction(item)) {
+                ReminderFollowup.Reply("Scheduled action cancelled: ${item.title} (${item.resolvedName}).", item.id)
+            } else {
+                ReminderFollowup.Reply("Scheduled action cancel nahi ho paya Boss.", item.id)
+            }
+        }
         if (!editing) {
             return ReminderFollowup.Reply(
                 "${item.title} (${item.resolvedName}, ${item.channel.name}): ${fmt.format(Date(item.dueMillis))} [${item.status.name}]",

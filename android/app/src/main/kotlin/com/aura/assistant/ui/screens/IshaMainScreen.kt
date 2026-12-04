@@ -236,6 +236,10 @@ fun IshaMainScreen(
                     } else {
 
 
+                        val onSpeakItem = remember(viewModel) { { text: String -> viewModel.speakText(text) } }
+                        val onRegenerateItem = remember(viewModel) { { viewModel.regenerateLastMessage() } }
+                        val onEditPromptItem = remember { { prompt: String -> editingPrompt = prompt } }
+
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
@@ -243,13 +247,17 @@ fun IshaMainScreen(
                                 .padding(horizontal = 14.dp),
                             contentPadding = PaddingValues(vertical = 12.dp)
                         ) {
-                            items(groupedItems, key = { it.key }) { item ->
+                            items(
+                                items = groupedItems,
+                                key = { it.key },
+                                contentType = { if (it is ChatUiItem.SingleMessage) "message" else "tool_group" }
+                            ) { item ->
                                 when (item) {
                                     is ChatUiItem.SingleMessage -> ChatMessageItem(
                                         message = item.message,
-                                        onSpeak = { text -> viewModel.speakText(text) },
-                                        onRegenerate = { viewModel.regenerateLastMessage() },
-                                        onEditPrompt = { prompt -> editingPrompt = prompt },
+                                        onSpeak = onSpeakItem,
+                                        onRegenerate = onRegenerateItem,
+                                        onEditPrompt = onEditPromptItem,
                                         textSize = textSize
                                     )
                                     is ChatUiItem.ToolGroup -> CollapsibleToolGroup(

@@ -88,6 +88,23 @@ object IshaCallAnnouncerManager {
     @Volatile private var voiceRetryCount = 0
 
     @Volatile private var isSpeakingAnnouncement = false
+    @Volatile private var lastEndedCallKey = ""
+    @Volatile private var lastEndedTimestamp = 0L
+
+    internal fun isActiveCallOrOutgoingAudio(context: Context): Boolean = try {
+        val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+        val isOffhook = if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+            @Suppress("DEPRECATION")
+            tm?.callState == android.telephony.TelephonyManager.CALL_STATE_OFFHOOK
+        } else {
+            false
+        }
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mode = am?.mode ?: AudioManager.MODE_NORMAL
+        isOffhook || mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    } catch (_: Exception) {
+        false
+    }
 
     fun init(context: Context) {
         if (nativeTts == null) {
@@ -112,16 +129,33 @@ object IshaCallAnnouncerManager {
     /**
      * Triggered when an incoming cellular or VoIP call starts ringing.
      */
-    fun onCallRinging(context: Context, callerName: String, number: String) {
+    fun onCallRinging(context: Context, callerName: String, number: String, isVoip: Boolean = false) {
+        if (isActiveCallOrOutgoingAudio(context)) {
+            Log.i(TAG, "Ignoring call announcement because call is already OFFHOOK / IN_CALL / IN_COMMUNICATION")
+            if (isRinging) onCallEnded(context)
+            return
+        }
         val normalized = IshaCallerLookupEngine.normalize(number)
         val callNumber = normalized ?: number.trim()
         val suppliedName = callerName.takeIf { it.isNotBlank() && IshaCallerVault.isValidCallerName(it) }
+        val dedupeKey = callNumber.ifBlank { suppliedName.orEmpty().lowercase(Locale.ROOT) }
+        if (isVoip && dedupeKey.isNotBlank() && dedupeKey == lastEndedCallKey &&
+            (System.currentTimeMillis() - lastEndedTimestamp) < 12_000L
+        ) {
+            Log.i(TAG, "Ignoring stale VoIP call re-notification inside 12s post-end cooldown for $dedupeKey")
+            return
+        }
         if (isRinging && (callNumber == currentCallerNumber || callNumber.isBlank())) {
             // If ringing is already active and new callerName arrived (e.g. from SCREENED/Notification), update live
             if (suppliedName != null) {
                 onLiveCallerBannerUpdated(context, suppliedName, currentCallerNumber.ifBlank { callNumber }, "Live Caller ID")
             }
             return
+        }
+        // Android 9+ may broadcast EXTRA_STATE_RINGING with blank number first before populated number arrives:
+        // upgrade number in-place without re-creating announcement if blank session hasn't spoken yet.
+        if (isRinging && currentCallerNumber.isBlank() && callNumber.isNotBlank() && !isSpeakingAnnouncement) {
+            onCallEnded(context)
         }
         val isEnabled = com.aura.assistant.ui.components.IshaSettingsManager.isCallAnnouncementEnabled(context)
         if (!isEnabled) {
@@ -479,6 +513,13 @@ object IshaCallAnnouncerManager {
      */
     fun onCallEnded(context: Context) {
         Log.i(TAG, "Call ended or answered — cleaning up announcer and sensors")
+        val endingKey = currentCallerNumber.ifBlank {
+            currentCallerName.takeIf { it.isNotBlank() && it != "Unknown Caller" }?.lowercase(Locale.ROOT).orEmpty()
+        }
+        if (endingKey.isNotBlank()) {
+            lastEndedCallKey = endingKey
+            lastEndedTimestamp = System.currentTimeMillis()
+        }
         callGeneration++
         lookupJob?.cancel()
         lookupJob = null
@@ -524,18 +565,26 @@ object IshaCallAnnouncerManager {
         fun finishAnnouncementAndStartListening() {
             if (generation != callGeneration || !isSpeakingAnnouncement) return
             isSpeakingAnnouncement = false
+            if (!isRinging || isActiveCallOrOutgoingAudio(context)) {
+                if (isRinging) onCallEnded(context)
+                return
+            }
             Log.i(TAG, "TTS announcement finished. Restoring ringtone and activating voice mic...")
 
     
             // 2. Wait 250ms for audio echo/buffer to clear, then activate mic for voice commands
             mainHandler.postDelayed({
-                if (generation == callGeneration && isRinging && !isListeningVoiceResponse) {
+                if (generation == callGeneration && isRinging && !isListeningVoiceResponse && !isActiveCallOrOutgoingAudio(context)) {
                     startVoiceResponseListener(context)
                 }
             }, 250L)
         }
 
         fun doSpeak() {
+            if (generation != callGeneration || !isRinging || isActiveCallOrOutgoingAudio(context)) {
+                if (isRinging && isActiveCallOrOutgoingAudio(context)) onCallEnded(context)
+                return
+            }
             try {
                 nativeTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {

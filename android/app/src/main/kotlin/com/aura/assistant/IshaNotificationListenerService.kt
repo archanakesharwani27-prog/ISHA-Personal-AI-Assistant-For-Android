@@ -9,8 +9,16 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
 import android.util.Log
 import java.util.Locale
+
+internal enum class CallNotificationState {
+    INCOMING_RINGING,
+    ONGOING_OR_OUTGOING,
+    NONE
+}
 
 /**
  * ISHA Smart Notification Listener
@@ -46,9 +54,107 @@ open class IshaNotificationListenerService : NotificationListenerService() {
 
         // Active incoming VoIP call state & PendingIntents
         @Volatile var activeCallPackage: String? = null
+        @Volatile var activeCallNotificationKey: String? = null
         @Volatile var activeCallTitle: String? = null
         @Volatile var activeCallAnswerIntent: android.app.PendingIntent? = null
         @Volatile var activeCallDeclineIntent: android.app.PendingIntent? = null
+        private val announcedCallNotifKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        private val CELLULAR_CALL_PACKAGES = setOf(
+            "com.truecaller",
+            "com.google.android.dialer",
+            "com.samsung.android.incallui",
+            "com.samsung.android.dialer",
+            "com.android.incallui",
+            "com.android.dialer",
+            "com.android.server.telecom",
+            "com.android.phone",
+            "com.mediatek.dialer",
+            "com.sh.smart.caller"
+        )
+        private val ANSWER_ACTION_HINTS = listOf(
+            "answer", "accept", "pick up", "उत्तर", "उठाओ", "स्वीकार", "रिसीव"
+        )
+        private val ONGOING_ACTION_HINTS = listOf(
+            "hang up", "hangup", "end call", "disconnect", "leave", "mute",
+            "unmute", "speaker", "hold", "switch to", "turn off", "काटें", "समाप्त"
+        )
+        private val CALL_TIMER_REGEX = Regex("""\b\d{1,2}:\d{2}(?::\d{2})?\b""")
+        private val MISSED_CALL_REGEX = Regex("""\b(missed\s+(?:voice\s+|video\s+|audio\s+)?call|missed\s+call|unanswered\s+call|call\s+back)\b|मिस\s*कॉल|मिस्ड\s*कॉल""")
+        private val OUTGOING_OR_ONGOING_REGEX = Regex(
+            """\b(calling|dialing|dialling|ringing|connecting|waiting|on hold|ongoing|in progress|call in progress|tap to return|return to call|speakerphone|muted|video paused|ended|declined|cancelled|canceled|no answer)\b|कॉल की जा रही|घंटी बज रही|चालू कॉल|कॉल समाप्त"""
+        )
+
+        private fun isVoipPackageName(lowerPkg: String, personalPkgs: Set<String>): Boolean =
+            lowerPkg in personalPkgs ||
+                lowerPkg.contains("tachyon") ||
+                lowerPkg.contains("meet") ||
+                lowerPkg.contains("zoom")
+
+        internal fun classifyCallNotification(
+            pkg: String,
+            defaultDialerPkg: String?,
+            category: String?,
+            callTypeExtra: Int,
+            title: String,
+            text: String,
+            subText: String,
+            actionTitles: List<String>
+        ): CallNotificationState {
+            val lowerPkg = pkg.lowercase(Locale.ROOT)
+            val isCellularPkg = (!defaultDialerPkg.isNullOrBlank() && pkg == defaultDialerPkg) ||
+                lowerPkg in CELLULAR_CALL_PACKAGES ||
+                lowerPkg.contains("incallui") ||
+                lowerPkg.contains("dialer") ||
+                lowerPkg.contains("telecom") ||
+                lowerPkg == "com.android.phone"
+
+            val combined = "$title $text $subText".lowercase(Locale.ROOT)
+            val lowerActions = actionTitles.map { it.lowercase(Locale.ROOT).trim() }.filter { it.isNotEmpty() }
+
+            val hasAnswerAction = lowerActions.any { act ->
+                ANSWER_ACTION_HINTS.any { act.contains(it) } || act == "join"
+            }
+            val hasOngoingAction = lowerActions.any { act ->
+                ONGOING_ACTION_HINTS.any { act.contains(it) } || act == "end" || act == "cancel"
+            }
+            val hasTimer = CALL_TIMER_REGEX.containsMatchIn(combined)
+            val hasMissedCue = MISSED_CALL_REGEX.containsMatchIn(combined)
+            val hasOutgoingOrOngoingText = OUTGOING_OR_ONGOING_REGEX.containsMatchIn(combined)
+
+            if (hasMissedCue) return CallNotificationState.NONE
+
+            // Cellular dialer / Telecom notifications must NEVER trigger VoIP incoming announcement
+            // (outgoing GSM calls post CATEGORY_CALL notifications with Calling.../00:01/Hang up).
+            if (isCellularPkg) {
+                return if (category == Notification.CATEGORY_CALL &&
+                    (callTypeExtra == 2 || hasTimer || hasOngoingAction || (!hasAnswerAction && hasOutgoingOrOngoingText))
+                ) {
+                    CallNotificationState.ONGOING_OR_OUTGOING
+                } else {
+                    CallNotificationState.NONE
+                }
+            }
+
+            // Android 12+ Notification.CallStyle explicit type: CALL_TYPE_ONGOING (2)
+            if (callTypeExtra == 2) return CallNotificationState.ONGOING_OR_OUTGOING
+
+            val isVoipEligible = isVoipPackageName(lowerPkg, PERSONAL_PACKAGES) || category == Notification.CATEGORY_CALL
+            if (!isVoipEligible) return CallNotificationState.NONE
+
+            // Accepted ongoing calls (00:05 timer / Ongoing / Hang up / Mute / Speaker) or outgoing calls (Calling.../Ringing...)
+            if (hasTimer || hasOutgoingOrOngoingText || (!hasAnswerAction && hasOngoingAction)) {
+                return CallNotificationState.ONGOING_OR_OUTGOING
+            }
+
+            val hasIncomingWord = combined.contains("incoming") || combined.contains("आ रही")
+            val hasCallLabel = combined.contains("voice call") || combined.contains("video call") || combined.contains("audio call")
+            if (hasAnswerAction || callTypeExtra == 1 || (category == Notification.CATEGORY_CALL && (hasIncomingWord || hasCallLabel))) {
+                return CallNotificationState.INCOMING_RINGING
+            }
+
+            return CallNotificationState.NONE
+        }
 
         fun answerActiveCall(context: android.content.Context): Boolean {
             val intent = activeCallAnswerIntent
@@ -118,6 +224,7 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             "com.google.android.gms",
             "com.aura.assistant",
             "com.isha.assistant",
+            "com.isha.assistant.test",
         )
 
         // Packages that are always personal messages
@@ -306,26 +413,34 @@ open class IshaNotificationListenerService : NotificationListenerService() {
         super.onDestroy()
     }
 
+    private fun clearActiveVoipCallAndNotifyEnded(pkg: String?) {
+        activeCallPackage = null
+        activeCallNotificationKey = null
+        activeCallTitle = null
+        activeCallAnswerIntent = null
+        activeCallDeclineIntent = null
+        try {
+            startService(Intent(this, WakeWordService::class.java).apply { action = WakeWordService.ACTION_RESUME })
+        } catch (_: Exception) {}
+
+        val callBroadcast = Intent(ACTION_CALL_EVENT).apply {
+            `package` = applicationContext.packageName
+            putExtra("state", "idle")
+            if (!pkg.isNullOrBlank()) putExtra("package", pkg)
+        }
+        sendBroadcast(callBroadcast)
+        IshaCallAnnouncerManager.onCallEnded(applicationContext)
+    }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         sbn ?: return
-        sbn.key?.let { postedNotificationCache.remove(it) }
-        if (sbn.packageName == activeCallPackage) {
-            activeCallPackage = null
-            activeCallTitle = null
-            activeCallAnswerIntent = null
-            activeCallDeclineIntent = null
-            try {
-                startService(Intent(this, WakeWordService::class.java).apply { action = WakeWordService.ACTION_RESUME })
-            } catch (_: Exception) {}
-
-            val callBroadcast = Intent(ACTION_CALL_EVENT).apply {
-                `package` = applicationContext.packageName
-                putExtra("state", "idle")
-                putExtra("package", sbn.packageName)
-            }
-            sendBroadcast(callBroadcast)
-            IshaCallAnnouncerManager.onCallEnded(applicationContext)
+        sbn.key?.let {
+            postedNotificationCache.remove(it)
+            announcedCallNotifKeys.remove(it)
+        }
+        if (sbn.packageName == activeCallPackage || (sbn.key != null && sbn.key == activeCallNotificationKey)) {
+            clearActiveVoipCallAndNotifyEnded(sbn.packageName)
         }
     }
 
@@ -368,6 +483,10 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             else -> null
         }
         if (callerBannerSource != null && IshaCallAnnouncerManager.isRinging) {
+            if (IshaCallAnnouncerManager.isActiveCallOrOutgoingAudio(applicationContext)) {
+                IshaCallAnnouncerManager.onCallEnded(applicationContext)
+                return
+            }
             val activeNum = IshaCallAnnouncerManager.currentCallerNumber
             val numberMatch = Regex("""\+?[0-9][0-9 ()-]{8,15}""").find("$title $text")?.value
             val bannerName = when {
@@ -384,31 +503,62 @@ open class IshaNotificationListenerService : NotificationListenerService() {
             if (pkg == "com.truecaller") return
         }
 
-        // ── Check if this is an incoming VoIP Call (WhatsApp, Meet, Telegram) ──
-        val isCallCategory = sbn.notification?.category == Notification.CATEGORY_CALL
-        val lowerText = "$title $text".lowercase()
+        // ── Check if this is an incoming vs ongoing/outgoing call notification ──
+        val dialer = getSystemService(TelecomManager::class.java)?.defaultDialerPackage
         val actions = sbn.notification?.actions
-        val hasCallActions = actions != null && actions.any {
-            val at = (it.title?.toString() ?: "").lowercase()
-            at.contains("answer") || at.contains("accept") || at.contains("decline") || at.contains("reject")
-        }
-        val isVoipIncoming = isCallCategory || hasCallActions ||
-            ((pkg in PERSONAL_PACKAGES || pkg.contains("tachyon") || pkg.contains("meet") || pkg.contains("zoom")) &&
-             (lowerText.contains("incoming") || lowerText.contains("calling") || lowerText.contains("voice call") || lowerText.contains("video call")))
+        val actionTitles = actions?.mapNotNull { it.title?.toString() }.orEmpty()
+        val callTypeExtra = extras.getInt("android.callType", -1)
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim() ?: ""
+        val notifKey = sbn.key ?: "${pkg}_${sbn.id}"
 
-        val dialer = getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
-        val isCellularOverlayApp = pkg == dialer || callerBannerSource != null
-        if (!isCellularOverlayApp && isVoipIncoming && (hasCallActions || isCallCategory)) {
-            activeCallPackage = pkg
-            activeCallTitle = title
+        val callClass = classifyCallNotification(
+            pkg = pkg,
+            defaultDialerPkg = dialer,
+            category = sbn.notification?.category,
+            callTypeExtra = callTypeExtra,
+            title = title,
+            text = text,
+            subText = subText,
+            actionTitles = actionTitles
+        )
+
+        if (callClass == CallNotificationState.ONGOING_OR_OUTGOING) {
+            announcedCallNotifKeys[notifKey] = "ONGOING"
+            if (pkg == activeCallPackage || notifKey == activeCallNotificationKey || IshaCallAnnouncerManager.isRinging) {
+                clearActiveVoipCallAndNotifyEnded(pkg)
+            }
+            return
+        }
+
+        if (callClass == CallNotificationState.INCOMING_RINGING) {
+            // Never announce incoming VoIP while an active/outgoing call is already in progress.
+            if (IshaCallAnnouncerManager.isActiveCallOrOutgoingAudio(applicationContext)) {
+                IshaCallAnnouncerManager.onCallEnded(applicationContext)
+                return
+            }
+            // Do not re-announce if the notification already transitioned to ongoing earlier.
+            if (announcedCallNotifKeys[notifKey] == "ONGOING") return
+
             for (action in actions ?: emptyArray()) {
-                val at = (action.title?.toString() ?: "").lowercase()
-                if (at.contains("answer") || at.contains("accept") || at.contains("उत्तर")) {
+                val at = (action.title?.toString() ?: "").lowercase(Locale.ROOT)
+                if (at.contains("answer") || at.contains("accept") || at.contains("उत्तर") || at.contains("उठाओ") || at == "join") {
                     activeCallAnswerIntent = action.actionIntent
                 } else if (at.contains("decline") || at.contains("reject") || at.contains("dismiss") || at.contains("अस्वीकार")) {
                     activeCallDeclineIntent = action.actionIntent
                 }
             }
+
+            val callerLabel = title.ifBlank { appName }
+            val previousStateForKey = announcedCallNotifKeys[notifKey]
+            val alreadyTrackingSameNotif = activeCallNotificationKey == notifKey && IshaCallAnnouncerManager.isRinging
+            if (alreadyTrackingSameNotif || previousStateForKey == "RINGING:$callerLabel") {
+                return
+            }
+
+            activeCallPackage = pkg
+            activeCallNotificationKey = notifKey
+            activeCallTitle = title
+            announcedCallNotifKeys[notifKey] = "RINGING:$callerLabel"
 
             try {
                 startService(Intent(this, WakeWordService::class.java).apply { action = WakeWordService.ACTION_PAUSE })
@@ -416,15 +566,15 @@ open class IshaNotificationListenerService : NotificationListenerService() {
 
             val callBroadcast = Intent(ACTION_CALL_EVENT).apply {
                 `package` = applicationContext.packageName
-               putExtra("callerName", title.ifBlank { appName })
+                putExtra("state", "ringing")
+                putExtra("callerName", callerLabel)
                 putExtra("number", "")
                 putExtra("type", "voip")
                 putExtra("appName", appName)
                 putExtra("package", pkg)
             }
             sendBroadcast(callBroadcast)
-            // Immediately trigger IshaCallAnnouncerManager directly for instant pre-ringing announcement & voice mic
-            IshaCallAnnouncerManager.onCallRinging(applicationContext, title.ifBlank { appName }, "")
+            IshaCallAnnouncerManager.onCallRinging(applicationContext, callerLabel, "", isVoip = true)
             return
         }
 

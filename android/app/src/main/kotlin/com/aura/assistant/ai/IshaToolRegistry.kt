@@ -908,8 +908,8 @@ object IshaToolRegistry {
                 "contact_name" to "Recipient contact name (exact or alias like Mom, Samar)",
                 "phone_number" to "Recipient phone number if known directly",
                 "message" to "Exact message text to send at trigger time",
-                "channel" to "'whatsapp' (default) or 'sms'",
-                "due_time" to "Target time (e.g. '00:00', 'midnight', '23:55', '11:55 pm', '08:00')",
+                "channel" to "'whatsapp' (default, requires unlocked phone & Accessibility) or 'sms' (runs silently in background even when phone is PIN-locked)",
+                "due_time" to "Target time or relative duration (e.g. '00:00', 'midnight', '23:55', '11:55 pm', '1 min', '2 minutes baad')",
                 "day_offset" to "Days from today (0 = upcoming occurrence, 1 = tomorrow)",
                 "repeat_days" to "Repeat interval: 0 (once), 1 (daily), 365 (yearly)",
                 "title" to "Short human-readable schedule title (e.g. 'Samar Birthday Wish')"
@@ -2267,18 +2267,28 @@ object IshaToolRegistry {
                         setPackage("com.instagram.android")
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
+                    var opened = false
                     try {
                         context.startActivity(intent)
+                        opened = true
                     } catch (_: Exception) {
                         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.instagram.android")
                         if (launchIntent != null) {
                             launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            try { context.startActivity(launchIntent) } catch (_: Exception) {}
+                            try {
+                                context.startActivity(launchIntent)
+                                opened = true
+                            } catch (_: Exception) {}
                         }
                     }
-                    a11y?.armInstagramStory(caption)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "Instagram Story create karne ki action trigger kar di hai Boss! 🌟")
+                    if (!opened) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Instagram app open nahi ho paaya Boss. Check karein ki Instagram installed hai.")
+                    } else {
+                        a11y?.armInstagramStory(caption)
+                        result.addProperty("status", "success")
+                        result.addProperty("message", "Instagram Story create karne ki action trigger kar di hai Boss! 🌟")
+                    }
                 }
 
                 "instagram_navigate" -> {
@@ -5423,7 +5433,7 @@ object IshaToolRegistry {
                     } else ""
                     val elapsed = System.currentTimeMillis() - startMs
 
-                    result.addProperty("status", if (uiExecuted || webKnowledge.isNotBlank()) "success" else "not_supported")
+                    result.addProperty("status", if (uiExecuted || webKnowledge.isNotBlank()) "success" else "unsupported")
                     result.addProperty("tool_name", name)
                     result.addProperty("autonomous_ui_clicked", uiExecuted)
                     result.addProperty("elapsed_ms", elapsed)
@@ -8288,7 +8298,13 @@ object IshaToolRegistry {
                     setPackage(waPkg)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 }
-                context.startActivity(intent)
+                // Prefer active AccessibilityService context so Android 15 permits launch from scheduled background triggers.
+                val launchCtx: Context = a11y ?: context
+                try {
+                    launchCtx.startActivity(intent)
+                } catch (_: Exception) {
+                    context.startActivity(intent)
+                }
                 a11y?.armWhatsappAutoSendPreFilled()
                 result.addProperty("status", "success")
                 result.addProperty("contact", effectiveContact.ifBlank { contact })
@@ -8782,6 +8798,13 @@ object IshaToolRegistry {
         } else {
             com.aura.assistant.autonomy.ScheduledChannel.WHATSAPP
         }
+        val promptAllowSmsFallback = Regex(
+            """\b(sms\s*fallback|fallback\s*to\s*sms|agar\s+lock\s+ho\s+to\s+sms|background\s+sms)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(IshaVoiceContextBridge.lastUserPrompt.orEmpty())
+        val fallbackToSms = channel == com.aura.assistant.autonomy.ScheduledChannel.WHATSAPP &&
+            promptAllowSmsFallback &&
+            (args.get("fallback_to_sms")?.takeIf { it.isJsonPrimitive }?.asBoolean == true)
 
         val title = args.get("title")?.asString?.trim()?.takeIf { it.isNotEmpty() }
             ?: "$resolvedName ${channel.name.lowercase().replaceFirstChar { it.uppercase() }} message"
@@ -8798,7 +8821,8 @@ object IshaToolRegistry {
                 messageText = messageText,
                 dueMillis = dueMillis,
                 repeatDays = repeatDays,
-                lastStatusReason = if (preflight.ready) "Pre-flight passed" else preflight.blockers.joinToString("; ")
+                lastStatusReason = if (preflight.ready) "Pre-flight passed" else preflight.blockers.joinToString("; "),
+                fallbackToSms = fallbackToSms
             )
         )
 

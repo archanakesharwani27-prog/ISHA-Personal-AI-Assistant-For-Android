@@ -20,7 +20,7 @@ open class IshaAdbReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context?, intent: Intent?) {
-        if (context == null || intent == null) return
+        if (!BuildConfig.DEBUG || context == null || intent == null) return
         if (intent.action == ACTION_ADB_INJECT) {
             val rawText = intent.getStringExtra("text")
                 ?: intent.getStringExtra("command")

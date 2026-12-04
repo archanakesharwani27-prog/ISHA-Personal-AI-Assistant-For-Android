@@ -130,6 +130,9 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     // ── Legacy pending booleans ────────────────────────────────────────────────
     @Volatile private var pendingWhatsappSend  = false
+    @Volatile private var pendingWhatsappPreFilledSend = false
+    @Volatile private var preFilledSendToken = 0L
+    @Volatile var lastWhatsappPreFilledSendState: String = "idle"
     @Volatile private var pendingAutoInstall   = false
     @Volatile private var pendingAutoUninstall = false
 
@@ -213,37 +216,41 @@ open class IshaAccessibilityService : AccessibilityService() {
         // Live Dialer / Truecaller Multi-Window Overlay Capture while call is ringing
         val callerApps = setOf("com.google.android.dialer", "com.truecaller", "com.android.incallui", "com.samsung.android.incallui", "com.android.dialer")
         if (IshaCallAnnouncerManager.isRinging) {
-            val ringingNumber = IshaCallAnnouncerManager.currentCallerNumber
-            val allWindows = runCatching { windows }.getOrNull().orEmpty()
-            var detectedPkg: String? = null
-            var candidateName: String? = null
-            for (win in allWindows) {
-                val wRoot = runCatching { win.root }.getOrNull() ?: continue
-                val wPkg = wRoot.packageName?.toString() ?: continue
-                if (wPkg !in callerApps) continue
-                val found = extractVisibleCallerNameFromTree(wRoot, ringingNumber)
-                if (!found.isNullOrBlank()) {
-                    detectedPkg = wPkg
-                    candidateName = found
-                    break
+            if (IshaCallAnnouncerManager.isActiveCallOrOutgoingAudio(applicationContext)) {
+                IshaCallAnnouncerManager.onCallEnded(applicationContext)
+            } else {
+                val ringingNumber = IshaCallAnnouncerManager.currentCallerNumber
+                val allWindows = runCatching { windows }.getOrNull().orEmpty()
+                var detectedPkg: String? = null
+                var candidateName: String? = null
+                for (win in allWindows) {
+                    val wRoot = runCatching { win.root }.getOrNull() ?: continue
+                    val wPkg = wRoot.packageName?.toString() ?: continue
+                    if (wPkg !in callerApps) continue
+                    val found = extractVisibleCallerNameFromTree(wRoot, ringingNumber)
+                    if (!found.isNullOrBlank()) {
+                        detectedPkg = wPkg
+                        candidateName = found
+                        break
+                    }
                 }
-            }
-            if (candidateName.isNullOrBlank() && pkg in callerApps) {
-                detectedPkg = pkg
-                candidateName = extractVisibleCallerNameFromTree(root, ringingNumber)
-            }
-            if (!candidateName.isNullOrBlank()) {
-                val appLabel = when (detectedPkg) {
-                    "com.truecaller" -> "Truecaller Screen"
-                    "com.google.android.dialer" -> "Google Phone Screen"
-                    else -> "Dialer Screen"
+                if (candidateName.isNullOrBlank() && pkg in callerApps) {
+                    detectedPkg = pkg
+                    candidateName = extractVisibleCallerNameFromTree(root, ringingNumber)
                 }
-                IshaCallAnnouncerManager.onLiveCallerBannerUpdated(
-                    context = applicationContext,
-                    callerName = candidateName,
-                    numberHint = ringingNumber,
-                    source = appLabel
-                )
+                if (!candidateName.isNullOrBlank()) {
+                    val appLabel = when (detectedPkg) {
+                        "com.truecaller" -> "Truecaller Screen"
+                        "com.google.android.dialer" -> "Google Phone Screen"
+                        else -> "Dialer Screen"
+                    }
+                    IshaCallAnnouncerManager.onLiveCallerBannerUpdated(
+                        context = applicationContext,
+                        callerName = candidateName,
+                        numberHint = ringingNumber,
+                        source = appLabel
+                    )
+                }
             }
         }
 
@@ -253,8 +260,12 @@ open class IshaAccessibilityService : AccessibilityService() {
             if (!contactTitle.isNullOrBlank()) {
                 lastKnownWhatsappContactTitle = contactTitle
             }
-            if (pendingWhatsappSend && clickFirstMatch(root, SEND_HINTS)) {
-                pendingWhatsappSend = false
+            if (pendingWhatsappSend && hasWhatsappChatEntry(root)) {
+                val legacySend = findWhatsappMediaSendButton(root, allowFabFallback = false)
+                if (legacySend != null && clickNodeOrTap(legacySend)) {
+                    pendingWhatsappSend = false
+                    Log.i(TAG, "Legacy WhatsApp Send clicked inside active chat")
+                }
             }
             if (isContinuousChatActive && isWhatsappChatOpen()) {
                 handleContinuousChatEvent(root)
@@ -455,58 +466,93 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     // ── WhatsApp & Automation Helpers ──────────────────────────────────────────
 
+    private fun hasWhatsappChatEntry(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val resId = (node.viewIdResourceName ?: "").lowercase()
+        val desc = (node.contentDescription?.toString() ?: "").lowercase()
+        if ((resId.endsWith(":id/entry") || (node.isEditable && !resId.contains("search") && !desc.contains("search") && !resId.contains("meta")))) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (hasWhatsappChatEntry(node.getChild(i))) return true
+        }
+        return false
+    }
+
+    private fun hasPrefilledWhatsappEntryText(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val resId = (node.viewIdResourceName ?: "").lowercase()
+        val desc = (node.contentDescription?.toString() ?: "").lowercase()
+        val isEntry = resId.endsWith(":id/entry") ||
+                (node.isEditable && !resId.contains("search") && !desc.contains("search") && !resId.contains("meta"))
+        if (isEntry) {
+            val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+            if (!showingHint && !node.text?.toString().isNullOrBlank()) return true
+        }
+        for (i in 0 until node.childCount) {
+            if (hasPrefilledWhatsappEntryText(node.getChild(i))) return true
+        }
+        return false
+    }
+
+    private fun returnToIshaFromWhatsapp(delayMs: Long = 1200L) {
+        stepHandler.postDelayed({
+            try {
+                val targetPkg = com.aura.assistant.MainActivity.instance?.packageName ?: this@IshaAccessibilityService.packageName
+                val returnIntent = packageManager.getLaunchIntentForPackage(targetPkg)?.apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                            android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                if (returnIntent != null) startActivity(returnIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Return to foreground error: ${e.message}")
+            }
+        }, delayMs)
+    }
+
     fun armWhatsappAutoSendPreFilled() {
-        pendingWhatsappSend = true
-        val delays = listOf(800L, 1400L, 2200L, 3000L, 4200L)
+        pendingWhatsappSend = false
+        pendingWhatsappPreFilledSend = true
+        val myToken = ++preFilledSendToken
+        lastWhatsappPreFilledSendState = "pending"
+        val delays = listOf(1000L, 2000L, 3200L, 4600L, 6000L, 7500L)
         delays.forEachIndexed { index, delay ->
             stepHandler.postDelayed({
-                if (pendingWhatsappSend) {
-                    val root = rootInActiveWindow
-                    if (root != null) {
-                        val sendBtn = findWhatsappMediaSendButton(root)
-                        if (sendBtn != null && clickNodeOrTap(sendBtn)) {
-                            pendingWhatsappSend = false
-                            Log.i(TAG, "WhatsApp Send clicked via timer at ${delay}ms")
-                            stepHandler.postDelayed({
-                                try {
-                                    com.aura.assistant.MainActivity.instance?.let { act ->
-                                        val returnIntent = act.packageManager.getLaunchIntentForPackage(act.packageName)?.apply {
-                                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                                                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                        }
-                                        if (returnIntent != null) act.startActivity(returnIntent)
-                                    }
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "Return to foreground error: ${e.message}")
-                                }
-                            }, 1200L)
-                            return@postDelayed
-                        }
+                if (!pendingWhatsappPreFilledSend || myToken != preFilledSendToken) return@postDelayed
+                val root = getWhatsappRoot()
+                val pkg = root?.packageName?.toString() ?: ""
+                val isWhatsappPkg = pkg == PKG_WHATSAPP || pkg == PKG_WA_BIZ || pkg.contains("whatsapp")
+                val chatOpen = isWhatsappPkg && hasWhatsappChatEntry(root)
+                Log.i(TAG, "WA prefilled tick ${delay}ms: pkg=$pkg chatOpen=$chatOpen hasRoot=${root != null}")
+                if (chatOpen) {
+                    val sendBtn = findWhatsappMediaSendButton(root, allowFabFallback = false)
+                    if (sendBtn != null && clickNodeOrTap(sendBtn)) {
+                        pendingWhatsappPreFilledSend = false
+                        lastWhatsappPreFilledSendState = "sent"
+                        Log.i(TAG, "WhatsApp Send clicked via timer at ${delay}ms")
+                        returnToIshaFromWhatsapp()
+                        return@postDelayed
                     }
-                    if (index >= 2 && pendingWhatsappSend) {
-                        val pkg = root?.packageName?.toString() ?: ""
-                        if (pkg == PKG_WHATSAPP || pkg == PKG_WA_BIZ || pkg.contains("whatsapp")) {
-                            val dm = resources.displayMetrics
-                            performTap(dm.widthPixels * 0.91f, dm.heightPixels * 0.94f)
-                            pendingWhatsappSend = false
-                            Log.i(TAG, "WhatsApp Send FAB tapped at bottom-right at ${delay}ms")
-                            stepHandler.postDelayed({
-                                try {
-                                    com.aura.assistant.MainActivity.instance?.let { act ->
-                                        val returnIntent = act.packageManager.getLaunchIntentForPackage(act.packageName)?.apply {
-                                            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                                                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                        }
-                                        if (returnIntent != null) act.startActivity(returnIntent)
-                                    }
-                                } catch (e: Exception) {
-                                    Log.w(TAG, "Return to foreground error: ${e.message}")
-                                }
-                            }, 1200L)
+                }
+                if (index == delays.lastIndex && pendingWhatsappPreFilledSend) {
+                    pendingWhatsappPreFilledSend = false
+                    if (chatOpen && hasPrefilledWhatsappEntryText(root)) {
+                        val dm = resources.displayMetrics
+                        performTap(dm.widthPixels * 0.91f, dm.heightPixels * 0.94f)
+                        lastWhatsappPreFilledSendState = "sent"
+                        Log.i(TAG, "WhatsApp Send FAB tapped inside prefilled chat at ${delay}ms")
+                    } else {
+                        lastWhatsappPreFilledSendState = if (chatOpen) {
+                            "timeout_no_send_button"
+                        } else if (isWhatsappPkg) {
+                            "not_in_chat_screen"
+                        } else {
+                            "whatsapp_not_focused"
                         }
+                        Log.w(TAG, "WhatsApp pre-filled send aborted: state=$lastWhatsappPreFilledSendState pkg=$pkg")
                     }
+                    returnToIshaFromWhatsapp()
                 }
             }, delay)
         }
@@ -514,6 +560,7 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     fun armWhatsappSearchAndSend(contact: String, message: String) {
         pendingWhatsappSend = false
+        pendingWhatsappPreFilledSend = false
         val cleanContact = contact.lowercase().trim()
         val firstWord = cleanContact.split(" ").firstOrNull() ?: cleanContact
 
@@ -621,6 +668,7 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     fun armWhatsappAutoSend(message: String = "") {
         pendingWhatsappSend = false  // Disable legacy single-tap handler
+        pendingWhatsappPreFilledSend = false
         if (message.isBlank()) {
             pendingWhatsappSend = true
             return
@@ -938,7 +986,10 @@ open class IshaAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findWhatsappMediaSendButton(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    private fun findWhatsappMediaSendButton(
+        node: AccessibilityNodeInfo?,
+        allowFabFallback: Boolean = true
+    ): AccessibilityNodeInfo? {
         if (node == null) return null
         val resId = (node.viewIdResourceName ?: "").lowercase()
         val desc = (node.contentDescription?.toString() ?: "").lowercase().trim()
@@ -950,7 +1001,7 @@ open class IshaAccessibilityService : AccessibilityService() {
 
         if (!isVoiceOrMic) {
             // Direct ID match for WhatsApp send button: com.whatsapp:id/send
-            if (resId.endsWith(":id/send") || resId.endsWith(":id/send_button") || resId.endsWith(":id/fab")) {
+            if (resId.endsWith(":id/send") || resId.endsWith(":id/send_button") || (allowFabFallback && resId.endsWith(":id/fab"))) {
                 if (node.isClickable || node.parent?.isClickable == true) return node
             }
             if (desc == "send" || desc == "भेजें" || text == "send" || text == "भेजें" || desc == "send photo" || desc == "send image") {
@@ -959,7 +1010,7 @@ open class IshaAccessibilityService : AccessibilityService() {
         }
 
         for (i in 0 until node.childCount) {
-            val match = findWhatsappMediaSendButton(node.getChild(i))
+            val match = findWhatsappMediaSendButton(node.getChild(i), allowFabFallback)
             if (match != null) return match
         }
         return null

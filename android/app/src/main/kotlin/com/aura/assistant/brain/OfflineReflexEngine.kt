@@ -22,7 +22,7 @@ data class OfflineReflexResult(
  */
 object OfflineReflexEngine {
 
-    private val saveFact = Regex("""^(?:remember|yaad rakho|याद रखो)\s+([^=\n]{1,80})\s*=\s*(.{1,500})$""", RegexOption.IGNORE_CASE)
+    private val saveFact = Regex("""^(?:remember(?:\s+fact)?|yaad\s+rakho(?:\s+fact)?|याद\s+रखो)\s+([^=\n]{1,80})\s*=\s*(.{1,500})$""", RegexOption.IGNORE_CASE)
     private val readFact = Regex("""^(recall fact|forget fact|yaad batao|bhool jao|याद बताओ|भूल जाओ)\s+([\p{L}\p{M}\p{N}_ -]{1,80})[.!?।]?$""", RegexOption.IGNORE_CASE)
 
     /**
@@ -260,9 +260,14 @@ object OfflineReflexEngine {
 
         // 2. Battery Status
         if (clean.contains("battery") || clean.contains("charge kitna") || clean.contains("charging")) {
-            val result = if (execute) ExecutionEngine.executeTool(context, "get_battery_status", JsonObject()) else JsonObject().apply { addProperty("level", 85); addProperty("is_charging", false); addProperty("status", "success") }
+            val result = if (execute) ExecutionEngine.executeTool(context, "get_battery_status", JsonObject()) else JsonObject().apply { addProperty("battery_percent", 85); addProperty("is_charging", false); addProperty("status", "success") }
             if (execute && !isSuccess(result)) return OfflineReflexResult("get_battery_status", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
-            val level = result.get("level")?.asInt ?: 50
+            val level = result.get("battery_percent")?.takeIf { it.isJsonPrimitive }?.asInt
+                ?: result.get("level")?.takeIf { it.isJsonPrimitive }?.asInt
+            if (level == null) {
+                val fallbackMsg = result.get("message")?.asString ?: "Battery percentage read nahi ho paaya Boss."
+                return OfflineReflexResult("get_battery_status", fallbackMsg, false)
+            }
             val isCharging = result.get("is_charging")?.asBoolean ?: false
             val chargingText = if (isCharging) " (charger plugged in hai ⚡)" else ""
             val warning = if (level <= 20) " Kafi kam hai, please charger lagaiye!" else ""
@@ -468,17 +473,26 @@ object OfflineReflexEngine {
         }
 
         // 9c. Scheduled External WhatsApp/SMS Message or Birthday Wish
+        val relTimeMatch = Regex(
+            """\b(?:(?:in|after)\s+)?(\d{1,3})\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s*(?:baad|bad|mein|me)?\b""",
+            RegexOption.IGNORE_CASE
+        ).find(clean)
+        val hasDirectScheduleCue = clean.contains("schedule") || clean.contains("shedule") || clean.contains("baad") ||
+            relTimeMatch != null || (clean.contains("birthday") && clean.contains("wish"))
+        val commandHeader = clean.substringBefore(":").substringBefore("\"").substringBefore("'")
         val isScheduledMsgIntent = (clean.contains("whatsapp") || clean.contains("whatsap") || clean.contains("sms") ||
+            (hasDirectScheduleCue && extractPhoneNumber(prompt) != null) ||
             (clean.contains("birthday") && clean.contains("wish"))) &&
-            !clean.contains("remind") && !clean.contains("reminder") && !clean.contains("yaad dila") &&
-            !clean.contains("change") && !clean.contains("update") && !clean.contains("shift") &&
-            !clean.contains("reschedule") && !clean.contains("kitne baje") && !clean.contains("kab scheduled") &&
-            !clean.contains("cancel") && !clean.contains("delete") && !clean.contains("hatao")
+            !commandHeader.contains("remind") && !commandHeader.contains("reminder") && !commandHeader.contains("yaad dila") &&
+            !commandHeader.contains("change") && !commandHeader.contains("update") && !commandHeader.contains("shift") &&
+            !commandHeader.contains("reschedule") && !commandHeader.contains("kitne baje") && !commandHeader.contains("kab scheduled") &&
+            !commandHeader.contains("cancel") && !commandHeader.contains("delete") && !commandHeader.contains("hatao")
         if (isScheduledMsgIntent) {
             val isMidnight = clean.contains("midnight") || clean.contains("aadhi raat") || clean.contains("12 baje") || clean.contains("12:00 am")
             val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d)(?:\s*(am|pm))?|\s*(am|pm|baje))\b""", RegexOption.IGNORE_CASE).find(clean)
-            if (isMidnight || clockMatch != null) {
+            if (relTimeMatch != null || isMidnight || clockMatch != null) {
                 val dueTimeStr = when {
+                    relTimeMatch != null -> "${relTimeMatch.groupValues[1]} ${relTimeMatch.groupValues[2]}"
                     isMidnight -> "00:00"
                     else -> {
                         val rawHour = clockMatch!!.groupValues[1].toInt()
@@ -500,16 +514,23 @@ object OfflineReflexEngine {
                     }
                 }
                 val dayOffset = if (clean.contains("kal") || clean.contains("tomorrow")) 1 else 0
-                val channel = if (clean.contains("sms") && !clean.contains("whatsapp")) "sms" else "whatsapp"
+                val wantsBgFallback = Regex("""\b(sms\s*fallback|fallback\s*to\s*sms|agar\s+lock\s+ho\s+to\s+sms)\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(clean)
+                val channel = when {
+                    clean.contains("whatsapp") || clean.contains("whatsap") -> "whatsapp"
+                    clean.contains("sms") || clean.contains("background") || clean.contains("lock") || clean.contains("unlock") -> "sms"
+                    else -> "whatsapp"
+                }
                 val phoneDirect = extractPhoneNumber(prompt)
                 val strippedForRecipient = prompt
-                    .replace(Regex("""\b(isha|aura|aaj|kal|today|tomorrow|raat|subah|shaam|sham|evening|night|midnight|aadhi raat|par|pe|whatsapp|whatsap|sms|message|msg|bhej|bhejo|bhej dena|bhejna|send|schedule|birthday|wish|happy birthday|kar|karo|dena|please|ki|mein|me)\b""", RegexOption.IGNORE_CASE), " ")
+                    .replace(Regex("""\b(isha|aura|aaj|kal|today|tomorrow|raat|subah|shaam|sham|evening|night|midnight|aadhi raat|par|pe|whatsapp|whatsap|sms|message|msg|bhej|bhejo|bhej dena|bhejna|send|schedule|shedule|birthday|wish|happy birthday|kar|karo|dena|please|ki|mein|me|baad|after|in|sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|background|lock|unlock)\b""", RegexOption.IGNORE_CASE), " ")
                     .replace(Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d))?\s*(am|pm|baje)?\b""", RegexOption.IGNORE_CASE), " ")
                 val koMatch = Regex("""([A-Za-z][A-Za-z0-9 ]{1,25}?)\s+ko\b""", RegexOption.IGNORE_CASE).find(strippedForRecipient)
                 val recipientQuery = phoneDirect ?: koMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 val quotedMsg = Regex("""["']([^"']{2,200})["']""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
-                val kiMsg = Regex("""\b(?:ki|likho|likhna|message)\s+(.{3,160})$""", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)?.trim()
-                val msgText = quotedMsg ?: kiMsg ?: if (clean.contains("birthday") || clean.contains("wish")) "Happy Birthday! 🎂🎉" else ""
+                val colonMsg = Regex(""":\s*(.{2,160})$""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
+                val kiMsg = Regex("""\b(?:ki|likho|likhna)\s+[:,\-]?\s*(.{3,160})$""", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)?.trim()
+                val msgText = quotedMsg ?: colonMsg ?: kiMsg ?: if (clean.contains("birthday") || clean.contains("wish")) "Happy Birthday! 🎂🎉" else ""
                 if (recipientQuery.isNotBlank() && msgText.isNotBlank()) {
                     if (!execute) return OfflineReflexResult("schedule_message_task", "Plan ready", true)
                     val args = JsonObject().apply {
@@ -519,6 +540,7 @@ object OfflineReflexEngine {
                         addProperty("channel", channel)
                         addProperty("due_time", dueTimeStr)
                         addProperty("day_offset", dayOffset)
+                        if (wantsBgFallback) addProperty("fallback_to_sms", true)
                         if (clean.contains("birthday")) addProperty("title", "$recipientQuery birthday wish")
                     }
                     val result = ExecutionEngine.executeTool(context, "schedule_message_task", args, recentPrompt = prompt)
@@ -682,7 +704,8 @@ object OfflineReflexEngine {
             .find(prompt)?.value?.let(IshaCallerLookupEngine::normalize)
         val isBarePhonePrompt = lookupNumber != null &&
             prompt.trim().matches(Regex("""\+?[0-9][0-9 ()-]{6,17}[?.!\s]*"""))
-        val isCallerIdQuery = isBarePhonePrompt || (
+        val hasCommsScheduleVerb = Regex("""\b(sms|whatsapp|whatsap|bhej|bhejo|send|schedule|shedule|cancel)\b""").containsMatchIn(clean)
+        val isCallerIdQuery = isBarePhonePrompt || (!hasCommsScheduleVerb && (
             clean.contains("kiska") || clean.contains("kiski") || clean.contains("identify") ||
             clean.contains("spam") || clean.contains("unknown") || clean.contains("check") ||
             clean.contains("caller") || clean.contains("kaun") || clean.contains("pehechan") ||
@@ -692,7 +715,7 @@ object OfflineReflexEngine {
             clean.contains("sim") || clean.contains("detail") || clean.contains("info") ||
             clean.contains("jankari") || clean.contains("location") || clean.contains("state") ||
             clean.contains("telemarketer")
-        )
+        ))
         val isContextualFollowUp = !Regex(
             """\b(settings?|wifi|bluetooth|battery|alarm|timer|weather|mausam|volume|brightness|torch|flashlight|camera|gallery|youtube|whatsapp|chrome|instagram|open|kholo|banao|bajao)\b"""
         ).containsMatchIn(clean) && (
@@ -990,7 +1013,7 @@ object OfflineReflexEngine {
         if (clean.contains("youtube") || clean.contains("song") || clean.contains("gaana") || clean.contains("music") || clean.contains("video")) actionDomainCount++
         if (clean.contains("battery") || clean.contains("charging") || clean.contains("charge kitna")) actionDomainCount++
         if (clean.contains("dnd") || clean.contains("do not disturb")) actionDomainCount++
-        if (clean.contains("game") || clean.contains("app")) actionDomainCount++
+        if (Regex("""\b(game|app)\b""").containsMatchIn(clean)) actionDomainCount++
         if (clean.contains("torch") || clean.contains("flashlight")) actionDomainCount++
         if (clean.contains("volume") || clean.contains("awaaz") || clean.contains("sound")) actionDomainCount++
         if (clean.contains("wifi") || clean.contains("wi-fi") || clean.contains("hotspot")) actionDomainCount++

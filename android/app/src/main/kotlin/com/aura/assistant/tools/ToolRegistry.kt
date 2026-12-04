@@ -112,7 +112,7 @@ class IshaToolAdapter(
         val message = resultJson.get("message")?.asString
             ?: resultJson.get("error")?.asString
             ?: status
-        return if (status in setOf("error", "failed", "not_found", "unsupported", "permission_needed", "needs_clarification", "blocked", "cancelled")) {
+        return if (status in setOf("error", "failed", "not_found", "unsupported", "not_supported", "permission_needed", "needs_clarification", "blocked", "cancelled")) {
             ToolResult(
                 toolId = id,
                 status = ToolStatus.FAILED,

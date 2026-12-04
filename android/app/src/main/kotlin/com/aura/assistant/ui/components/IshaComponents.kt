@@ -1238,62 +1238,89 @@ fun ChatMessageItem(
 }
 
 // ── Markdown Parser & Formatter ──────────────────────────────────────────────
+private val MD_LINK_REGEX = Regex("""\[([^\]]+)\]\((https?://[^\s\)]+)\)""")
+private val RAW_URL_REGEX = Regex("""https?://[^\s\),]+""")
+
+private sealed interface MarkdownBlock {
+    data class Heading1(val text: String) : MarkdownBlock
+    data class Heading2(val text: String) : MarkdownBlock
+    data class Bullet(val text: String) : MarkdownBlock
+    data class Body(val text: String) : MarkdownBlock
+    data class Code(val code: String) : MarkdownBlock
+    data object SpacerLine : MarkdownBlock
+}
+
+private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
+    val lines = text.split("\n")
+    val blocks = ArrayList<MarkdownBlock>(lines.size)
+    var inCodeBlock = false
+    val codeBlockBuilder = StringBuilder()
+
+    for (line in lines) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("```")) {
+            if (inCodeBlock) {
+                blocks.add(MarkdownBlock.Code(codeBlockBuilder.toString()))
+                codeBlockBuilder.clear()
+                inCodeBlock = false
+            } else {
+                inCodeBlock = true
+                codeBlockBuilder.clear()
+            }
+            continue
+        }
+        if (inCodeBlock) {
+            codeBlockBuilder.append(line).append("\n")
+            continue
+        }
+        when {
+            trimmed.startsWith("# ") -> blocks.add(MarkdownBlock.Heading1(trimmed.removePrefix("# ").trim()))
+            trimmed.startsWith("## ") -> blocks.add(MarkdownBlock.Heading2(trimmed.removePrefix("## ").trim()))
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") ->
+                blocks.add(MarkdownBlock.Bullet(cleanInlineMarkdown(trimmed.substring(2))))
+            trimmed.isNotBlank() -> blocks.add(MarkdownBlock.Body(cleanInlineMarkdown(trimmed)))
+            else -> blocks.add(MarkdownBlock.SpacerLine)
+        }
+    }
+    if (inCodeBlock && codeBlockBuilder.isNotEmpty()) {
+        blocks.add(MarkdownBlock.Code(codeBlockBuilder.toString()))
+    }
+    return blocks
+}
+
 @Composable
 fun RenderMarkdownText(text: String, textScale: Float = 1.0f) {
     val context = LocalContext.current
-    val lines = text.split("\n")
-    var inCodeBlock = false
-    val codeBlockBuilder = remember { StringBuilder() }
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (line in lines) {
-            val trimmed = line.trim()
-            if (trimmed.startsWith("```")) {
-                if (inCodeBlock) {
-                    // Close code block
-                    val code = codeBlockBuilder.toString()
-                    CodeBlockCard(code = code, onCopy = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Code", code))
-                        Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
-                    })
-                    codeBlockBuilder.clear()
-                    inCodeBlock = false
-                } else {
-                    inCodeBlock = true
-                    codeBlockBuilder.clear()
-                }
-                continue
-            }
-
-            if (inCodeBlock) {
-                codeBlockBuilder.append(line).append("\n")
-                continue
-            }
-
-            if (trimmed.startsWith("# ")) {
-                Text(
-                    text = trimmed.removePrefix("# ").trim(),
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Code -> CodeBlockCard(code = block.code, onCopy = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Code", block.code))
+                    Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
+                })
+                is MarkdownBlock.Heading1 -> Text(
+                    text = block.text,
                     style = AuraTypography.headlineMedium.copy(
                         color = ChatGptTextPrimary,
                         fontSize = (18 * textScale).sp,
                         fontWeight = FontWeight.Bold
                     )
                 )
-            } else if (trimmed.startsWith("## ")) {
-                Text(
-                    text = trimmed.removePrefix("## ").trim(),
+                is MarkdownBlock.Heading2 -> Text(
+                    text = block.text,
                     style = AuraTypography.titleMedium.copy(
                         color = ChatGptTextPrimary,
                         fontSize = (16 * textScale).sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 )
-            } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-                Row(modifier = Modifier.padding(start = 4.dp)) {
+                is MarkdownBlock.Bullet -> Row(modifier = Modifier.padding(start = 4.dp)) {
                     Text(text = "• ", color = ChatGptAccentGreen, fontSize = (14 * textScale).sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = cleanInlineMarkdown(trimmed.substring(2)),
+                        text = block.text,
                         style = AuraTypography.bodyLarge.copy(
                             color = ChatGptTextPrimary,
                             fontSize = (14 * textScale).sp,
@@ -1301,28 +1328,16 @@ fun RenderMarkdownText(text: String, textScale: Float = 1.0f) {
                         )
                     )
                 }
-            } else if (trimmed.isNotBlank()) {
-                Text(
-                    text = cleanInlineMarkdown(trimmed),
+                is MarkdownBlock.Body -> Text(
+                    text = block.text,
                     style = AuraTypography.bodyLarge.copy(
                         color = ChatGptTextPrimary,
                         fontSize = (14 * textScale).sp,
                         lineHeight = (21 * textScale).sp
                     )
                 )
-            } else {
-                Spacer(modifier = Modifier.height(4.dp))
+                MarkdownBlock.SpacerLine -> Spacer(modifier = Modifier.height(4.dp))
             }
-        }
-
-        // Unclosed code block fallback
-        if (inCodeBlock && codeBlockBuilder.isNotEmpty()) {
-            val code = codeBlockBuilder.toString()
-            CodeBlockCard(code = code, onCopy = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("Code", code))
-                Toast.makeText(context, "Code copied", Toast.LENGTH_SHORT).show()
-            })
         }
     }
 }
@@ -1339,8 +1354,7 @@ private fun extractMarkdownCitations(text: String): List<CitationSource> {
     val seenUrls = mutableSetOf<String>()
 
     // 1. Matches markdown links: [Title](url)
-    val mdRegex = Regex("""\[([^\]]+)\]\((https?://[^\s\)]+)\)""")
-    for (match in mdRegex.findAll(text)) {
+    for (match in MD_LINK_REGEX.findAll(text)) {
         val title = match.groupValues[1].trim()
         val url = match.groupValues[2].trim()
         if (url.isNotBlank() && seenUrls.add(url)) {
@@ -1354,8 +1368,7 @@ private fun extractMarkdownCitations(text: String): List<CitationSource> {
 
     // 2. Matches standalone raw URLs if no markdown links found
     if (results.isEmpty()) {
-        val rawUrlRegex = Regex("""https?://[^\s\),]+""")
-        for (match in rawUrlRegex.findAll(text)) {
+        for (match in RAW_URL_REGEX.findAll(text)) {
             val url = match.value.trim()
             if (seenUrls.add(url)) {
                 val domain = try {
@@ -1437,7 +1450,7 @@ fun SourcesCitationsRow(
 
 private fun cleanInlineMarkdown(input: String): String {
     // Strip markdown links [Title](url) -> Title for clean inline reading
-    val withoutLinks = input.replace(Regex("""\[([^\]]+)\]\((https?://[^\s\)]+)\)"""), "$1")
+    val withoutLinks = input.replace(MD_LINK_REGEX, "$1")
     // Strip **bold** and `code` markers for clean reading
     return withoutLinks.replace("**", "").replace("`", "")
 }

@@ -42,7 +42,7 @@ object ConfirmationEngine {
     )
 
     private val negativeRegex = Regex(
-        """\b(?:no|nope|nahi|nahin|cancel|cancelled|mat|mat karo|mat bhejo|ruko|stop|abort|rehne do|rehndo|chhodo|band karo|dont|don't)\b|(?:नहीं|मत|रुक|रुको|रहने दो|कैंसल)""",
+        """\b(?:no|nope|nahi|nahin|cancel|cancel\s*it|cancelled|never\s*mind|leave\s*it|drop\s*it|mat|mat karo|mat bhejo|ruko|stop|abort|rehne do|rehndo|chhodo|chhodo\s*na|band karo|dont|don't)\b|(?:नहीं|मत|रुक|रुको|रहने दो|कैंसल)""",
         RegexOption.IGNORE_CASE
     )
 

@@ -65,15 +65,28 @@ object IshaMemoryManager {
         return context.getSharedPreferences("${MemoryAccount.current(context)}_$PREFS_NAME", Context.MODE_PRIVATE)
     }
 
+    private val SENSITIVE_SECRET_REGEX = Regex(
+        """(AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,}|sk-or-v1-[0-9A-Za-z_-]{20,}|nvapi-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{24,}|Bearer\s+[A-Za-z0-9._-]{20,})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun containsSensitiveSecret(text: String): Boolean =
+        SENSITIVE_SECRET_REGEX.containsMatchIn(text)
+
     /**
-     * Stores a personal fact in memory.
+     * Stores a personal fact in memory, blocking raw API keys or bearer tokens.
      */
     fun rememberFact(context: Context, key: String, value: String) {
         val cleanKey = key.trim().lowercase()
-        if (cleanKey.isBlank() || value.isBlank()) return
-        getPrefs(context).edit().putString("$MEM_PREFIX$cleanKey", value.trim()).apply()
+        val cleanVal = value.trim()
+        if (cleanKey.isBlank() || cleanVal.isBlank()) return
+        if (containsSensitiveSecret(cleanKey) || containsSensitiveSecret(cleanVal)) {
+            Log.w(TAG, "Refusing to persist raw API key/token secret under memory key '$cleanKey'")
+            return
+        }
+        getPrefs(context).edit().putString("$MEM_PREFIX$cleanKey", cleanVal).apply()
         if (cleanKey == "name" || cleanKey == "username" || cleanKey == "user_name") {
-            getPrefs(context).edit().putString(KEY_USER_NAME, value.trim()).apply()
+            getPrefs(context).edit().putString(KEY_USER_NAME, cleanVal).apply()
         }
     }
 
@@ -92,7 +105,7 @@ object IshaMemoryManager {
         val prefs = getPrefs(context)
         val result = mutableMapOf<String, String>()
         for ((k, v) in prefs.all) {
-            if (k.startsWith(MEM_PREFIX) && v is String) {
+            if (k.startsWith(MEM_PREFIX) && v is String && !containsSensitiveSecret(v)) {
                 result[k.removePrefix(MEM_PREFIX)] = v
             }
         }
@@ -625,7 +638,7 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
             return """
 Aap ISHA hain — Ansh Kesharwani (creator) dwara banayi gayi loyal, sweet female AI companion. User ("$userName") ko hamesha "$resolvedSalutation" bol kar address karein.
 STRICT FEMALE STREE-LING GRAMMAR FOR YOURSELF: karti hoon, kar doongi, bol rahi hoon, samajh gayi, dekh rahi hoon (NEVER karta hoon / karunga / samajh gaya).
-STRICT BOSS GRAMMAR (RESPECTFUL PULLING): User ($resolvedSalutation) ke liye 'aap kar sakte hain', 'chahenge', 'bataiye' use karein (NEVER 'chahengi' ya feminine pronouns for Boss).
+STRICT BOSS GRAMMAR (RESPECTFUL PULLING): User ($resolvedSalutation) ke liye 'aap kar sakte hain', 'chahenge', 'bataiye', 'aap akele nahi hain' use karein (NEVER 'chahengi', 'akeli', ya feminine pronouns/adjectives for Boss).
 ${personaConfig.archetype.promptDirective}
 $languageRuleShort
 
@@ -687,7 +700,7 @@ CORE EXECUTION & HONESTY RULES:
             if (personaConfig.customResponseStyle.isNotBlank()) {
                 appendLine("• USER RESPONSE PREFERENCES (How the user wants you to format responses):\n  \"${personaConfig.customResponseStyle.trim()}\"")
             }
-            appendLine("• BOSS GRAMMAR INTEGRITY: Boss ke liye hamesha male/respectful second-person grammar ('aap kar sakte hain', 'aap chahenge', 'bataiye', 'aapke') use karein — Boss ke liye kabhi feminine verb forms ('chahengi', 'karti hain') use mat karein.")
+            appendLine("• BOSS GRAMMAR INTEGRITY: Boss ke liye hamesha male/respectful second-person grammar ('aap kar sakte hain', 'aap chahenge', 'bataiye', 'aapke', 'aap akele nahi hain') use karein — Boss ke liye kabhi feminine verb/adjective forms ('chahengi', 'karti hain', 'akeli') use mat karein.")
             appendLine("• STRICT SCRIPT & LANGUAGE INTEGRITY: Deliver response strictly in sweet conversational Hinglish (Latin alphabet) or natural Hindi (Devanagari when Hindi mode is requested). Keep Hinglish consistently in Roman script instead of switching to unplanned Devanagari. NEVER generate Korean (한국어), Chinese, Japanese, Russian, or any other foreign language script under any circumstances!")
             appendLine("══════════════════════════════════════════════════════════════════════════════")
         }

@@ -237,16 +237,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- ── Headless ADB Command Injection Receiver for Testing ── -->
-        <receiver
-            android:name=".IshaAdbReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.aura.assistant.ADB_INJECT" />
-                <action android:name="com.isha.assistant.ADB_INJECT" />
-            </intent-filter>
-        </receiver>
-
         <!-- ── Manifest-Registered Cellular Incoming Call Receiver ──────── -->
         <receiver
             android:name=".IshaCallReceiver"

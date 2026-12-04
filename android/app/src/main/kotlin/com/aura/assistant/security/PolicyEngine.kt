@@ -44,7 +44,7 @@ object PolicyEngine {
         if (riskLevel == RiskLevel.CRITICAL) return PolicyDecision.DENY_UNSAFE
         if (toolName.startsWith("delete_") || toolName.startsWith("send_") ||
             toolName in setOf("make_call", "accept_call", "decline_call", "chat_on_whatsapp",
-                "start_continuous_chat", "instagram_send_dm", "instagram_comment_post", "whatsapp_post_status")) {
+                "start_continuous_chat", "instagram_send_dm", "instagram_comment_post", "instagram_post_story", "whatsapp_post_status")) {
             return PolicyDecision.REQUIRE_CONFIRMATION
         }
         return when (toolName) {

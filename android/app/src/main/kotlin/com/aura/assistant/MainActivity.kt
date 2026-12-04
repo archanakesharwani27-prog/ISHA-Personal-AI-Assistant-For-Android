@@ -197,10 +197,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 val state = intent.getStringExtra("state")
                 val callerName = intent.getStringExtra("callerName") ?: "Unknown Caller"
                 val number = intent.getStringExtra("number") ?: ""
-                if (state == "ringing") {
-                    IshaCallAnnouncerManager.onCallRinging(ctx, callerName, number)
-                } else {
-                    IshaCallAnnouncerManager.onCallEnded(ctx)
+                val isVoip = intent.getStringExtra("type") == "voip"
+                when (state) {
+                    "ringing" -> IshaCallAnnouncerManager.onCallRinging(ctx, callerName, number, isVoip = isVoip)
+                    "idle", "offhook", "ended" -> IshaCallAnnouncerManager.onCallEnded(ctx)
                 }
             }
         }
@@ -332,14 +332,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             IshaAuthManager.logout(this)
             return
         }
-        val injectText = intent.getStringExtra("inject_text")
+        val injectText = if (BuildConfig.DEBUG) intent.getStringExtra("inject_text") else null
         if (!injectText.isNullOrBlank()) {
             mainHandler.postDelayed({
                 injectUserMessage(injectText)
             }, 300)
             return
         }
-        if (intent.getBooleanExtra("run_diagnostics", false) || action == "com.aura.assistant.RUN_DIAGNOSTICS") {
+        if (BuildConfig.DEBUG && (intent.getBooleanExtra("run_diagnostics", false) || action == "com.aura.assistant.RUN_DIAGNOSTICS")) {
             Thread {
                 val diagResults = com.aura.assistant.ai.AuraMemoryManager.runMemoryAndContextDiagnostics(this)
                 val summary = diagResults.joinToString("\n") { r ->
