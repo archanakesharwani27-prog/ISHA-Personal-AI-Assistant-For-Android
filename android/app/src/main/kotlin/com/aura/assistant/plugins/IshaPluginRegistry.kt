@@ -152,8 +152,11 @@ object IshaPluginRegistry {
             requiresAccessibility = true,
             toolNames = setOf(
                 "universal_app_control",
+                "analyze_screen_vision",
                 "discover_installed_apps",
                 "list_app_workflows",
+                "list_mcp_servers",
+                "sync_mcp_server",
                 "autonomous_ui_action",
                 "cross_app_workflow",
                 "read_screen_text",
@@ -312,8 +315,20 @@ object IshaPluginRegistry {
 
     fun allPlugins(): List<IshaPluginSpec> = plugins
 
-    fun getPlugin(id: String): IshaPluginSpec? = byId[id]
+    fun allPlugins(context: android.content.Context?): List<IshaPluginSpec> {
+        if (context == null) return plugins
+        val dynamic = try {
+            McpClientManager.getDynamicPluginSpecs(context)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return if (dynamic.isEmpty()) plugins else plugins + dynamic
+    }
 
-    fun pluginForTool(toolName: String): IshaPluginSpec? = toolToPlugin[toolName]
+    fun getPlugin(id: String, context: android.content.Context? = null): IshaPluginSpec? =
+        byId[id] ?: allPlugins(context).firstOrNull { it.id == id }
+
+    fun pluginForTool(toolName: String, context: android.content.Context? = null): IshaPluginSpec? =
+        toolToPlugin[toolName] ?: allPlugins(context).firstOrNull { toolName in it.toolNames }
 }
 

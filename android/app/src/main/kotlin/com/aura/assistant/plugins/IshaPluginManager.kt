@@ -43,7 +43,7 @@ object IshaPluginManager {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isPluginEnabled(context: Context, pluginId: String): Boolean {
-        val spec = IshaPluginRegistry.getPlugin(pluginId) ?: return false
+        val spec = IshaPluginRegistry.getPlugin(pluginId, context) ?: return false
         return try {
             prefs(context).getBoolean("$KEY_ENABLED_PREFIX$pluginId", spec.defaultEnabled)
         } catch (_: Throwable) {
@@ -52,8 +52,13 @@ object IshaPluginManager {
     }
 
     fun setPluginEnabled(context: Context, pluginId: String, enabled: Boolean): Boolean {
-        IshaPluginRegistry.getPlugin(pluginId) ?: return false
+        IshaPluginRegistry.getPlugin(pluginId, context) ?: return false
         prefs(context).edit().putBoolean("$KEY_ENABLED_PREFIX$pluginId", enabled).apply()
+        McpClientManager.serverIdFromPluginId(pluginId)?.let { serverId ->
+            try {
+                McpClientManager.setServerEnabled(context, serverId, enabled)
+            } catch (_: Throwable) {}
+        }
         refreshSnapshots(context)
         return true
     }
@@ -63,7 +68,7 @@ object IshaPluginManager {
      * Unowned core system tools (memory, calculate, execute_code) remain permitted.
      */
     fun isToolPermitted(context: Context, toolName: String): Pair<Boolean, String?> {
-        val spec = IshaPluginRegistry.pluginForTool(toolName) ?: return Pair(true, null)
+        val spec = IshaPluginRegistry.pluginForTool(toolName, context) ?: return Pair(true, null)
         if (!isPluginEnabled(context, spec.id)) {
             return Pair(
                 false,
@@ -76,13 +81,14 @@ object IshaPluginManager {
     fun filterEnabledToolNames(context: Context?, toolNames: Set<String>): Set<String> {
         if (context == null || toolNames.isEmpty()) return toolNames
         return toolNames.filterTo(LinkedHashSet()) { name ->
-            val plugin = IshaPluginRegistry.pluginForTool(name)
+            val plugin = IshaPluginRegistry.pluginForTool(name, context)
             plugin == null || isPluginEnabled(context, plugin.id)
         }
     }
 
     fun resolveLayerForTool(context: Context, toolName: String): ControlLayer {
-        val spec = IshaPluginRegistry.pluginForTool(toolName)
+        if (McpClientManager.isMcpTool(toolName)) return ControlLayer.OFFICIAL_APP_API
+        val spec = IshaPluginRegistry.pluginForTool(toolName, context)
             ?: return ControlLayer.NATIVE_ANDROID_API
         return when {
             toolName in setOf(
@@ -90,8 +96,8 @@ object IshaPluginManager {
                 "find_and_tap", "screen_tap", "screen_scroll", "read_screen_text",
                 "dismiss_screen_popups"
             ) -> ControlLayer.ACCESSIBILITY_AUTOMATION
-            toolName in setOf("get_screen_context", "take_screenshot") -> ControlLayer.AI_VISION_SCREEN
-            toolName in setOf("search_internet", "get_weather", "get_latest_news") -> ControlLayer.OFFICIAL_APP_API
+            toolName in setOf("get_screen_context", "take_screenshot", "analyze_screen_vision") -> ControlLayer.AI_VISION_SCREEN
+            toolName in setOf("search_internet", "get_weather", "get_latest_news", "list_mcp_servers", "sync_mcp_server") -> ControlLayer.OFFICIAL_APP_API
             else -> spec.preferredLayer
         }
     }
@@ -105,7 +111,7 @@ object IshaPluginManager {
         summary: String,
         durationMs: Long
     ) {
-        val spec = IshaPluginRegistry.pluginForTool(toolName) ?: return
+        val spec = IshaPluginRegistry.pluginForTool(toolName, context) ?: return
         val entry = PluginExecutionEntry(
             id = UUID.randomUUID().toString(),
             pluginId = spec.id,
@@ -231,7 +237,7 @@ object IshaPluginManager {
         getSavedWorkflows(context)
         val a11yReady = isAccessibilityReady(context)
         val notifReady = isNotificationAccessReady(context)
-        val snapshots = IshaPluginRegistry.allPlugins().map { spec ->
+        val snapshots = IshaPluginRegistry.allPlugins(context).map { spec ->
             buildSnapshot(
                 context = context,
                 spec = spec,
@@ -265,8 +271,17 @@ object IshaPluginManager {
         val pluginHistory = (history ?: getExecutionHistory(context)).filter { it.pluginId == spec.id }
         val failCount = pluginHistory.count { !it.success }
 
+        val mcpServerId = McpClientManager.serverIdFromPluginId(spec.id)
+        val mcpState = if (mcpServerId != null) {
+            McpClientManager.getStates(context).firstOrNull { it.config.id == mcpServerId }
+        } else null
+
         val (status, message) = when {
             !enabled -> Pair(PluginHealthStatus.DISABLED, "Disabled by user")
+            mcpState != null && mcpState.status == McpConnectionStatus.ERROR ->
+                Pair(PluginHealthStatus.DEGRADED, mcpState.lastError.ifBlank { "MCP sync failed" })
+            mcpState != null ->
+                Pair(PluginHealthStatus.HEALTHY, "Connected • ${mcpState.tools.size} remote tools ready")
             spec.requiredPackages.isNotEmpty() && installedPkgs.isEmpty() ->
                 Pair(PluginHealthStatus.APP_NOT_INSTALLED, "Target app is not installed on this device")
             missing.isNotEmpty() -> {

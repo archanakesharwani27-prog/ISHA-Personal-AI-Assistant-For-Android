@@ -204,7 +204,12 @@ object ExecutionVerifier {
                     val msg = executionResult?.get("message")?.asString ?: "Universal controller state checked."
                     VerificationEvidence(verified, msg, "universal_ui_readback")
                 }
-                "discover_installed_apps", "list_app_workflows" -> {
+                "analyze_screen_vision" -> {
+                    val verified = status == "success" && executionResult?.get("verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "AI Vision screen check completed."
+                    VerificationEvidence(verified, msg, "ai_vision_screen_capture")
+                }
+                "discover_installed_apps", "list_app_workflows", "list_mcp_servers", "sync_mcp_server" -> {
                     val ok = status == "success"
                     VerificationEvidence(ok, executionResult?.get("message")?.asString ?: "Plugin registry read.", "local_plugin_query")
                 }
@@ -378,7 +383,13 @@ object ExecutionVerifier {
                 }
 
                 else -> {
-                    VerificationEvidence(false, "Device state ka readback available nahi hai.", "unobserved")
+                    if (com.aura.assistant.plugins.McpClientManager.isMcpTool(toolName)) {
+                        val verified = status == "success" && executionResult?.get("verified")?.asBoolean != false
+                        val msg = executionResult?.get("message")?.asString ?: "MCP remote tool response received."
+                        VerificationEvidence(verified, msg, "mcp_remote_tool_response")
+                    } else {
+                        VerificationEvidence(false, "Device state ka readback available nahi hai.", "unobserved")
+                    }
                 }
             }
         } catch (e: Exception) {

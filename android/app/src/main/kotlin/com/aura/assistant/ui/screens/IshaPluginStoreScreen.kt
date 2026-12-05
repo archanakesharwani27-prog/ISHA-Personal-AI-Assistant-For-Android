@@ -30,13 +30,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.aura.assistant.ai.IshaToolRegistry
 import com.aura.assistant.plugins.*
 import com.aura.assistant.ui.theme.*
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,12 +51,16 @@ fun IshaPluginStoreScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val snapshots by IshaPluginManager.pluginSnapshots.collectAsState()
     val workflows by IshaPluginManager.savedWorkflows.collectAsState()
+    val mcpStates by McpClientManager.serverStates.collectAsState()
     var selectedTab by remember { mutableStateOf(PluginFilterTab.ALL) }
     var selectedPluginId by remember { mutableStateOf<String?>(null) }
+    var showAddMcpDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        McpClientManager.getStates(context)
         IshaPluginManager.refreshSnapshots(context)
     }
 
@@ -124,7 +131,37 @@ fun IshaPluginStoreScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { IshaPluginManager.refreshSnapshots(context) }) {
+                    Surface(
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clickable { showAddMcpDialog = true },
+                        shape = RoundedCornerShape(16.dp),
+                        color = themePrimary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, themePrimary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Hub,
+                                contentDescription = "Add MCP Server",
+                                tint = themePrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "+ MCP",
+                                color = themePrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                    IconButton(onClick = {
+                        McpClientManager.getStates(context)
+                        IshaPluginManager.refreshSnapshots(context)
+                    }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Run Health Check",
@@ -143,7 +180,7 @@ fun IshaPluginStoreScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Summary counters
@@ -261,14 +298,31 @@ fun IshaPluginStoreScreen(
                     WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = false
                 }
             }
+            val matchingMcp = McpClientManager.serverIdFromPluginId(selectedSnapshot.spec.id)
+                ?.let { sId -> mcpStates.firstOrNull { it.config.id == sId } }
             PluginDetailSheetContent(
                 snapshot = selectedSnapshot,
                 workflows = if (selectedSnapshot.spec.id == "universal_controller") workflows else emptyList(),
+                mcpState = matchingMcp,
                 themePrimary = themePrimary,
                 onToggle = { enabled ->
                     IshaPluginManager.setPluginEnabled(context, selectedSnapshot.spec.id, enabled)
                 },
-                onHealthCheck = { IshaPluginManager.refreshSnapshots(context) },
+                onHealthCheck = {
+                    McpClientManager.getStates(context)
+                    IshaPluginManager.refreshSnapshots(context)
+                },
+                onSyncMcp = { serverId ->
+                    scope.launch {
+                        McpClientManager.syncServer(context, serverId)
+                        IshaToolRegistry.invalidateDynamicCaches()
+                    }
+                },
+                onRemoveMcp = { serverId ->
+                    McpClientManager.removeServer(context, serverId)
+                    IshaToolRegistry.invalidateDynamicCaches()
+                    selectedPluginId = null
+                },
                 onClearHistory = { IshaPluginManager.clearExecutionHistory(context, selectedSnapshot.spec.id) },
                 onClearWorkflows = { IshaPluginManager.clearSavedWorkflows(context) },
                 onOpenAppSettings = { openAppPermissionsSettings(context) },
@@ -276,6 +330,23 @@ fun IshaPluginStoreScreen(
                 onOpenNotificationAccess = { openNotificationAccessSettings(context) }
             )
         }
+    }
+
+    if (showAddMcpDialog) {
+        AddMcpServerDialog(
+            themePrimary = themePrimary,
+            onDismiss = { showAddMcpDialog = false },
+            onConnect = { name, url, token ->
+                val res = McpClientManager.addOrUpdateServerAndSync(
+                    context = context,
+                    name = name,
+                    url = url,
+                    bearerToken = token
+                )
+                IshaToolRegistry.invalidateDynamicCaches()
+                res
+            }
+        )
     }
 }
 
@@ -423,9 +494,12 @@ private fun PluginCatalogCard(
 private fun PluginDetailSheetContent(
     snapshot: PluginRuntimeSnapshot,
     workflows: List<SavedAppWorkflow>,
+    mcpState: McpServerRuntimeState?,
     themePrimary: Color,
     onToggle: (Boolean) -> Unit,
     onHealthCheck: () -> Unit,
+    onSyncMcp: (String) -> Unit,
+    onRemoveMcp: (String) -> Unit,
     onClearHistory: () -> Unit,
     onClearWorkflows: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -610,6 +684,81 @@ private fun PluginDetailSheetContent(
                 if (snapshot.spec.requiresNotificationAccess && !snapshot.notificationAccessReady) {
                     OutlinedButton(onClick = onOpenNotificationAccess) {
                         Text("Notification Access", fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+
+        // Connected MCP Server tools & actions
+        if (mcpState != null) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "MCP Connector (${mcpState.tools.size} tools)",
+                    color = ChatGptTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onSyncMcp(mcpState.config.id) }) {
+                        Text("Sync Now", color = themePrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { onRemoveMcp(mcpState.config.id) }) {
+                        Text("Remove", color = AuraAlertRed, fontSize = 11.5.sp)
+                    }
+                }
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = ChatGptCard
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Endpoint: ${mcpState.config.url}",
+                        color = ChatGptTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Bearer Auth: ${McpClientManager.redactBearerToken(mcpState.config.bearerToken)}",
+                        color = ChatGptTextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            if (mcpState.tools.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                mcpState.tools.take(12).forEach { tool ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = ChatGptCard
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = tool.remoteName,
+                                color = ChatGptTextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            if (tool.description.isNotBlank()) {
+                                Text(
+                                    text = tool.description,
+                                    color = ChatGptTextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -815,7 +964,109 @@ private fun iconForPlugin(iconKey: String): ImageVector = when (iconKey) {
     "youtube" -> Icons.Default.PlayCircleOutline
     "instagram" -> Icons.Default.PhotoCamera
     "gmail" -> Icons.Default.Email
+    "mcp" -> Icons.Default.Hub
     else -> Icons.Default.Extension
+}
+
+@Composable
+private fun AddMcpServerDialog(
+    themePrimary: Color,
+    onDismiss: () -> Unit,
+    onConnect: suspend (name: String, url: String, token: String) -> Result<McpServerRuntimeState>
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var bearerToken by remember { mutableStateOf("") }
+    var isSyncing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSyncing) onDismiss() },
+        containerColor = ChatGptSidebar,
+        titleContentColor = ChatGptTextPrimary,
+        textContentColor = ChatGptTextSecondary,
+        title = {
+            Text("Connect MCP Server", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Add a Streamable HTTP MCP JSON-RPC 2.0 server to discover and run external tools inside ISHA.",
+                    color = ChatGptTextMuted,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorMsg = null },
+                    label = { Text("Server Name (e.g. GitHub MCP)") },
+                    singleLine = true,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it; errorMsg = null },
+                    label = { Text("Endpoint URL (https://.../mcp)") },
+                    singleLine = true,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = bearerToken,
+                    onValueChange = { bearerToken = it; errorMsg = null },
+                    label = { Text("Bearer Token (Optional)") },
+                    singleLine = true,
+                    enabled = !isSyncing,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!errorMsg.isNullOrBlank()) {
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        color = AuraAlertRed,
+                        fontSize = 11.5.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    scope.launch {
+                        isSyncing = true
+                        errorMsg = null
+                        val res = onConnect(name, url, bearerToken)
+                        isSyncing = false
+                        if (res.isSuccess) {
+                            onDismiss()
+                        } else {
+                            errorMsg = res.exceptionOrNull()?.message ?: "Failed to sync MCP server"
+                        }
+                    }
+                },
+                enabled = !isSyncing && name.isNotBlank() && url.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = themePrimary)
+            ) {
+                if (isSyncing) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Syncing...", color = Color.White)
+                } else {
+                    Text("Connect & Sync", color = Color.White)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isSyncing) {
+                Text("Cancel", color = ChatGptTextMuted)
+            }
+        }
+    )
 }
 
 private fun openAppPermissionsSettings(context: Context) {

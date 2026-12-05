@@ -3,6 +3,7 @@ package com.aura.assistant.plugins
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import com.aura.assistant.IshaAccessibilityService
 import com.aura.assistant.ai.IshaToolRegistry
 import com.aura.assistant.execution.ScreenControl
@@ -146,7 +147,8 @@ object UniversalAppController {
         actionType: String = "auto",
         targetLabel: String = "",
         inputText: String = "",
-        scrollIfNeeded: Boolean = true
+        scrollIfNeeded: Boolean = true,
+        allowVisionFallback: Boolean = true
     ): JsonObject {
         val out = JsonObject()
         val a11y = IshaAccessibilityService.instance
@@ -213,11 +215,28 @@ object UniversalAppController {
             if (inputText.isNotBlank()) "type" else "auto"
         }
 
-        // Inspection-only mode: expose structured screen elements cleanly
+        // Inspection-only mode: expose structured screen elements cleanly (with Layer-05 AI Vision fallback if opaque)
         if (normAction == "inspect" || normAction == "read") {
             val summary = buildScreenElementSummary(beforePkg, beforeControls)
+            val labeledControls = beforeControls.count {
+                it.text.isNotBlank() || it.description.isNotBlank()
+            }
+            if (labeledControls < 2 && allowVisionFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val visionRes = IshaScreenVisionEngine.analyzeAndActWithVision(
+                    context = context,
+                    goal = goal.ifBlank { "Describe visible screen controls and content" },
+                    tapIfFound = false,
+                    a11y = a11y
+                )
+                if (visionRes.get("status")?.asString == "success") {
+                    visionRes.addProperty("controls_count", beforeControls.size)
+                    visionRes.add("elements", controlsToJsonArray(beforeControls.take(15)))
+                    return visionRes
+                }
+            }
             out.addProperty("status", "success")
             out.addProperty("verified", true)
+            out.addProperty("layer_used", ControlLayer.ACCESSIBILITY_AUTOMATION.shortLabel)
             out.addProperty("package_name", beforePkg)
             out.addProperty("controls_count", beforeControls.size)
             out.add("elements", controlsToJsonArray(beforeControls.take(25)))
@@ -239,6 +258,19 @@ object UniversalAppController {
             }
             val (inputCtrl, errMsg) = findBestControl(effectiveTarget, goal, beforeControls, wantEditable = true)
             if (inputCtrl == null) {
+                if (errMsg == null && allowVisionFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val visionType = IshaScreenVisionEngine.analyzeAndActWithVision(
+                        context = context,
+                        goal = goal,
+                        targetLabel = effectiveTarget,
+                        tapIfFound = true,
+                        inputText = inputText,
+                        a11y = a11y
+                    )
+                    if (visionType.get("status")?.asString == "success") {
+                        return visionType
+                    }
+                }
                 out.addProperty("status", "blocked")
                 out.addProperty("message", errMsg ?: "Screen par compatible editable box nahi mila.")
                 return out
@@ -338,6 +370,22 @@ object UniversalAppController {
         }
 
         if (matchedCtrl == null) {
+            if (matchError == null && allowVisionFallback && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val visionRes = IshaScreenVisionEngine.analyzeAndActWithVision(
+                    context = context,
+                    goal = goal,
+                    targetLabel = effectiveTarget,
+                    tapIfFound = true,
+                    a11y = a11y
+                )
+                if (visionRes.get("status")?.asString == "success") {
+                    return visionRes
+                }
+                visionRes.get("vision_summary")?.asString?.takeIf { it.isNotBlank() }?.let {
+                    out.addProperty("vision_summary", it)
+                }
+                out.addProperty("vision_fallback_attempted", true)
+            }
             out.addProperty("status", if (matchError != null) "needs_clarification" else "not_found")
             out.addProperty("verified", false)
             out.addProperty("package_name", currentPkg)

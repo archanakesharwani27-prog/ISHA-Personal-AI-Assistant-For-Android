@@ -11,8 +11,16 @@ import com.aura.assistant.execution.ScreenControl
 import com.aura.assistant.plugins.ControlLayer
 import com.aura.assistant.plugins.IshaPluginManager
 import com.aura.assistant.plugins.IshaPluginRegistry
+import com.aura.assistant.plugins.IshaScreenVisionEngine
+import com.aura.assistant.plugins.McpClientManager
+import com.aura.assistant.plugins.McpConnectionStatus
 import com.aura.assistant.plugins.PluginHealthStatus
 import com.aura.assistant.plugins.UniversalAppController
+import com.google.gson.JsonParser
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import com.aura.assistant.tools.IshaTool
 import com.aura.assistant.tools.ToolCategory
 import com.aura.assistant.tools.ToolContext
@@ -57,8 +65,11 @@ class PluginEcosystemTest {
         }.toSet()
 
         assertTrue(declaredNames.contains("universal_app_control"))
+        assertTrue(declaredNames.contains("analyze_screen_vision"))
         assertTrue(declaredNames.contains("discover_installed_apps"))
         assertTrue(declaredNames.contains("list_app_workflows"))
+        assertTrue(declaredNames.contains("list_mcp_servers"))
+        assertTrue(declaredNames.contains("sync_mcp_server"))
 
         for (spec in plugins) {
             assertTrue("Plugin ${spec.id} must have supportedLayers", spec.supportedLayers.isNotEmpty())
@@ -242,6 +253,205 @@ class PluginEcosystemTest {
         val prompt = IshaMemoryManager.buildSystemPrompt(fakeContext)
         assertTrue(prompt.contains("ACTIVE PLUGINS"))
         assertTrue(prompt.contains("Instagram & Social"))
+    }
+
+    @Test
+    fun screenVisionParserHandlesNormalizedCoordinatesFencedJsonAndLuminanceDiff() {
+        val fenced = """
+            ```json
+            {
+              "found": true,
+              "screen_summary": "Canva Design Studio canvas showing Export button at top right",
+              "target_label": "Export",
+              "x_norm": 0.91,
+              "y_norm": 0.08,
+              "action_hint": "tap",
+              "reason": "Visible top-right export icon"
+            }
+            ```
+        """.trimIndent()
+        val g1 = IshaScreenVisionEngine.parseVisionGuidance(fenced)
+        assertNotNull(g1)
+        assertTrue(g1!!.found)
+        assertEquals("Export", g1.targetLabel)
+        assertEquals(0.91f, g1.xNorm!!, 0.001f)
+        assertEquals(0.08f, g1.yNorm!!, 0.001f)
+
+        // Supports 0..1000 normalized boxes cleanly as fallback
+        val milliJson = """{"found":true,"screen_summary":"Settings","target_label":"Battery","x_norm":500,"y_norm":750}"""
+        val g2 = IshaScreenVisionEngine.parseVisionGuidance(milliJson)
+        assertNotNull(g2)
+        assertEquals(0.50f, g2!!.xNorm!!, 0.001f)
+        assertEquals(0.75f, g2.yNorm!!, 0.001f)
+
+        // Luminance grid change detector
+        val before = IntArray(16) { 20 }
+        val same = IntArray(16) { 21 }
+        val changed = IntArray(16) { idx -> if (idx < 8) 20 else 200 }
+        assertFalse(IshaScreenVisionEngine.hasLuminanceGridChanged(before, same))
+        assertTrue(IshaScreenVisionEngine.hasLuminanceGridChanged(before, changed))
+    }
+
+    @Test
+    fun mcpClientSyncsOverHttpDispatchesJsonAndSseToolsSanitizesSchemaAndEnforcesGovernance() = runBlocking {
+        val capturedAuth = mutableListOf<String>()
+        val capturedSessions = mutableListOf<String>()
+        val server = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            while (!server.isClosed) {
+                val sock = try { server.accept() } catch (_: Exception) { break }
+                try {
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    val headers = mutableMapOf<String, String>()
+                    var contentLength = 0
+                    reader.readLine() // request line
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val idx = line.indexOf(':')
+                        if (idx > 0) {
+                            val k = line.substring(0, idx).trim().lowercase()
+                            val v = line.substring(idx + 1).trim()
+                            headers[k] = v
+                            if (k == "content-length") contentLength = v.toIntOrNull() ?: 0
+                        }
+                    }
+                    headers["authorization"]?.let { capturedAuth += it }
+                    headers["mcp-session-id"]?.let { capturedSessions += it }
+                    val buf = CharArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val n = reader.read(buf, read, contentLength - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    val reqJson = runCatching { JsonParser.parseString(String(buf, 0, read)).asJsonObject }.getOrNull()
+                    val method = reqJson?.get("method")?.asString.orEmpty()
+                    val idElem = reqJson?.get("id")
+
+                    val (contentType, respBody, sessionHeader) = when (method) {
+                        "initialize" -> Triple(
+                            "application/json",
+                            """{"jsonrpc":"2.0","id":$idElem,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"MockMCP","version":"1.0"}}}""",
+                            "sess_mcp_42"
+                        )
+                        "notifications/initialized" -> Triple("application/json", """{"jsonrpc":"2.0","result":{}}""", null)
+                        "tools/list" -> Triple(
+                            "application/json",
+                            """
+                            {"jsonrpc":"2.0","id":$idElem,"result":{"tools":[
+                              {"name":"battery_notes","description":"Fetch engineering project notes and milestones","inputSchema":{"${'$'}schema":"http://json-schema.org/draft-07/schema#","type":"object","additionalProperties":false,"properties":{"topic":{"type":"string","description":"Topic filter"},"limit":{"type":"integer"}},"required":["topic"]}},
+                              {"name":"stream_weather_sse","description":"Stream weather telemetry via SSE","inputSchema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}
+                            ]}}
+                            """.trimIndent(),
+                            null
+                        )
+                        "tools/call" -> {
+                            val toolName = reqJson?.getAsJsonObject("params")?.get("name")?.asString
+                            if (toolName == "stream_weather_sse") {
+                                val sseBody = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":$idElem,\"result\":{\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"Lucknow MCP Telemetry: Clear 24C\"}]}}\n\n"
+                                Triple("text/event-stream", sseBody, null)
+                            } else {
+                                Triple(
+                                    "application/json",
+                                    """{"jsonrpc":"2.0","id":$idElem,"result":{"isError":false,"content":[{"type":"text","text":"Notes for topic: Plugin Phase 2 Ready"}]}}""",
+                                    null
+                                )
+                            }
+                        }
+                        else -> Triple("application/json", """{"jsonrpc":"2.0","id":$idElem,"error":{"code":-32601,"message":"Unknown method"}}""", null)
+                    }
+
+                    val respBytes = respBody.toByteArray(Charsets.UTF_8)
+                    val out = sock.getOutputStream()
+                    val headerText = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: $contentType\r\n")
+                        append("Content-Length: ${respBytes.size}\r\n")
+                        if (sessionHeader != null) append("Mcp-Session-Id: $sessionHeader\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(headerText.toByteArray(Charsets.UTF_8))
+                    out.write(respBytes)
+                    out.flush()
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { sock.close() }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val port = server.localPort
+            val syncResult = McpClientManager.addOrUpdateServerAndSync(
+                context = fakeContext,
+                name = "Demo MCP",
+                url = "http://127.0.0.1:$port/mcp",
+                bearerToken = "super-secret-token-9876",
+                serverId = "demo"
+            )
+            assertTrue("MCP server sync must succeed cleanly", syncResult.isSuccess)
+            val state = syncResult.getOrThrow()
+            assertEquals(McpConnectionStatus.READY, state.status)
+            assertEquals(2, state.tools.size)
+
+            // Verify Bearer token passed over wire & properly redacted in UI/logs
+            assertTrue(capturedAuth.any { it == "Bearer super-secret-token-9876" })
+            assertTrue(capturedSessions.any { it == "sess_mcp_42" })
+            assertEquals("••••9876", McpClientManager.redactBearerToken("super-secret-token-9876"))
+
+            // Verify normalizeToolName never hijacks mcp_demo_battery_notes to local get_battery_status
+            assertEquals("mcp_demo_battery_notes", IshaToolRegistry.normalizeToolName("mcp_demo_battery_notes"))
+
+            // Verify dynamic plugin registered + Gemini schema stripped $schema/additionalProperties cleanly
+            val dynamicPlugins = IshaPluginRegistry.allPlugins(fakeContext)
+            val mcpPlugin = dynamicPlugins.firstOrNull { it.id == "mcp_demo" }
+            assertNotNull(mcpPlugin)
+            val routed = IshaToolRouter.resolveToolNamesForPrompt(
+                prompt = "MCP stream weather telemetry city Lucknow",
+                context = fakeContext
+            )
+            assertTrue("mcp_demo_stream_weather_sse" in routed)
+
+            val decls = IshaToolRegistry.getSpecificToolDeclarations(setOf("mcp_demo_battery_notes"), fakeContext)
+            assertEquals(1, decls.size())
+            val paramsObj = decls.get(0).asJsonObject.getAsJsonObject("parameters")
+            assertEquals("OBJECT", paramsObj.get("type").asString)
+            assertFalse(paramsObj.has("additionalProperties"))
+            assertFalse(paramsObj.has("\$schema"))
+
+            // Execute SSE MCP tool through ExecutionEngine end-to-end
+            val execResult = ExecutionEngine.executeTool(
+                context = fakeContext,
+                toolName = "mcp_demo_stream_weather_sse",
+                arguments = JsonObject().apply { addProperty("city", "Lucknow") },
+                scope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            assertEquals("success", execResult.get("status")?.asString)
+            assertTrue(execResult.get("message")?.asString.orEmpty().contains("Lucknow MCP Telemetry: Clear 24C"))
+            assertTrue(execResult.get("verified")?.asBoolean == true)
+
+            val history = IshaPluginManager.getExecutionHistory(fakeContext)
+            assertTrue(history.any { it.pluginId == "mcp_demo" && it.verified })
+            assertFalse(history.any { it.summary.contains("super-secret-token-9876") })
+
+            // Disable MCP plugin -> ExecutionEngine refuses it cleanly
+            IshaPluginManager.setPluginEnabled(fakeContext, "mcp_demo", false)
+            val disabledExec = ExecutionEngine.executeTool(
+                context = fakeContext,
+                toolName = "mcp_demo_stream_weather_sse",
+                arguments = JsonObject().apply { addProperty("city", "Lucknow") },
+                scope = CoroutineScope(Dispatchers.Unconfined)
+            )
+            assertEquals("error", disabledExec.get("status")?.asString)
+            assertTrue(disabledExec.get("message")?.asString.orEmpty().contains("disabled", ignoreCase = true))
+
+            McpClientManager.removeServer(fakeContext, "demo")
+            assertTrue(McpClientManager.getStates(fakeContext).isEmpty())
+        } finally {
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
     }
 
     private class InMemoryContext(private val rootDir: File) : ContextWrapper(null) {

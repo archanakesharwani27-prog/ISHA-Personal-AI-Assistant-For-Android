@@ -61,14 +61,17 @@ object ToolRegistry {
     }
 
     fun createDynamicTool(name: String): AuraTool {
-        val (riskLevel, requiresConfirm) = when (name) {
-            "empty_recycle_bin", "manage_app_storage", "delete_whatsapp_media", "send_sos" -> Pair(RiskLevel.HIGH, true)
+        val mcpDesc = com.aura.assistant.plugins.McpClientManager.getToolDescriptor(exposedToolName = name)
+        val (riskLevel, requiresConfirm) = when {
+            name in setOf("empty_recycle_bin", "manage_app_storage", "delete_whatsapp_media", "send_sos") -> Pair(RiskLevel.HIGH, true)
+            mcpDesc != null && (name.contains("delete") || name.contains("drop") || name.contains("remove")) -> Pair(RiskLevel.HIGH, false)
+            mcpDesc != null -> Pair(RiskLevel.MEDIUM, false)
             else -> Pair(RiskLevel.LOW, false)
         }
         val dynamicTool = IshaToolAdapter(
             id = name,
             name = name,
-            description = "Dynamic action $name",
+            description = mcpDesc?.description?.ifBlank { "MCP remote tool ${mcpDesc.remoteName}" } ?: "Dynamic action $name",
             category = ToolCategory.SYSTEM,
             riskLevel = riskLevel,
             requiresConfirmation = requiresConfirm

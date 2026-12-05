@@ -100,6 +100,23 @@ object IshaGatewayConfig {
     }
 
     /**
+     * Resolves the non-streaming generateContent URL for a given model (used by Layer-05 Screen Vision).
+     */
+    fun getGenerateContentUrl(context: Context, model: String, apiKey: String): Pair<String, Map<String, String>> {
+        val headers = mutableMapOf<String, String>()
+        val base = getGatewayBaseUrl(context)
+        val isDefaultBrokenWorker = base.contains("isha-gateway.anshkesharwani0807.workers.dev")
+        val useGateway = isGatewayEnabled(context) && !isDefaultBrokenWorker
+
+        return if (useGateway || apiKey.isBlank()) {
+            headers["X-Isha-App-Token"] = getAppSecret(context)
+            Pair("$base/v1beta/models/$model:generateContent", headers)
+        } else {
+            Pair("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey", headers)
+        }
+    }
+
+    /**
      * Invalidate any cached ephemeral token (e.g. on disconnect or WebSocket close).
      */
     fun invalidateEphemeralToken() {

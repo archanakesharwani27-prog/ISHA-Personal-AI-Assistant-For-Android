@@ -889,7 +889,10 @@ fun ToolExecutionStepPill(
                             color = ChatGptTextPrimary,
                             fontSize = (12 * textScale).sp,
                             fontWeight = FontWeight.Medium
-                        )
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Box(
                         modifier = Modifier
@@ -899,6 +902,8 @@ fun ToolExecutionStepPill(
                     ) {
                         Text(
                             text = statusText,
+                            maxLines = 1,
+                            softWrap = false,
                             style = AuraTypography.labelSmall.copy(
                                 color = statusTint,
                                 fontSize = (10 * textScale).sp,

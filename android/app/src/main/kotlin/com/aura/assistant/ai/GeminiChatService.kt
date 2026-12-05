@@ -275,7 +275,7 @@ class GeminiChatService(private val context: Context) {
             context = context
         )
         val toolsForTurn = if (routedToolNames.isNotEmpty()) {
-            IshaToolRegistry.getSpecificToolDeclarations(routedToolNames)
+            IshaToolRegistry.getSpecificToolDeclarations(routedToolNames, context)
         } else {
             null
         }
@@ -819,7 +819,7 @@ class GeminiChatService(private val context: Context) {
             )
         }
         val routedDeclarations = preRoutedDeclarations ?: if (resolvedToolNames.isNotEmpty()) {
-            IshaToolRegistry.getSpecificToolDeclarations(resolvedToolNames)
+            IshaToolRegistry.getSpecificToolDeclarations(resolvedToolNames, context)
         } else {
             null
         }

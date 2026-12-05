@@ -11,17 +11,13 @@
 ### Package & Build Commands
 - **JDK:** JDK 17 (`D:\applications\jdk-17`)
 - **ADB:** `D:\applications\platform-tools\adb.exe`
-- **Standard Debug APK (`com.isha.assistant`):**
+- **Standard Single-App Build (`com.isha.assistant` ONLY — Boss Rule: Never install `com.isha.assistant.test` side-by-side!):**
   ```powershell
   $env:JAVA_HOME='D:\applications\jdk-17'; cd android; .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --console=plain
   ```
   - Output APK: [app-debug.apk](file:///d:/Projects/aura_shell_backup/android/app/build/outputs/apk/debug/app-debug.apk)
   - Unit test XMLs: `android/app/build/test-results/testDebugUnitTest/*.xml`
-- **Side-by-Side Test APK (`com.isha.assistant.test`):**
-  ```powershell
-  $env:JAVA_HOME='D:\applications\jdk-17'; cd android; .\gradlew.bat -PishaTestInstall=true :app:testDebugUnitTest :app:assembleDebug --console=plain
-  ```
-  - ⚠️ **Important Gotcha:** With `-PishaTestInstall=true`, Gradle outputs into `android/app/build/side-by-side/outputs/apk/debug/app-debug.apk` and `android/app/build/side-by-side/test-results/testDebugUnitTest/*.xml` — **NOT** the default `android/app/build/outputs/` directory! Always install the `side-by-side` APK when testing `com.isha.assistant.test`.
+  - Always deploy and verify directly on `com.isha.assistant` (`adb install -r`) and restore Accessibility (`com.isha.assistant/com.aura.assistant.IshaAccessibilityService`) + clean test files/prefs afterward so the user never has two ISHA apps on their phone.
 
 ### Frozen Rules (from [GEMINI.md](file:///d:/Projects/aura_shell_backup/GEMINI.md))
 - Never modify `CANDIDATE_MODELS` in [GeminiChatService.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ai/GeminiChatService.kt) (`gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-flash-latest`).
@@ -232,3 +228,18 @@ Audited Codex's partial Milestone 1 code and fixed **6 bugs** (2 merge-compile +
   - `P1_DISCOVER`: `discover_installed_apps` (`1331ms`, `41` apps); `P2_TIME`: `get_current_time` (`9ms`); `P3_SETTINGS_INSPECT`: `universal_app_control` (`1455ms`, `verified=true`); `P4_SETTINGS_TAP`: `universal_app_control` (`2075ms`, `verified=true`, `"UI action 'Battery' execute aur screen transition verify ho gaya Boss."` + saved workflow `"Tapped 'Battery' in Settings"`); `P5_WORKFLOWS`: `list_app_workflows` (`10ms`, read back `1` workflow).
   - Visual + UIAutomator verified `ISHA Plugins` Drawer entry, `10 Available / 10 Active / 3 Needs Setup` counters, toggle persistence (`WhatsApp` switch), and `Universal App Controller` modal sheet (`Supported Control Layers`, `Permissions & Requirements`, `Saved App Workflows (1)`, `Execution History (4)`) with dark nav bar clearance.
 - **Daily App Upgraded (`com.isha.assistant`):** Installed [app-debug.apk](file:///d:/Projects/aura_shell_backup/android/app/build/outputs/apk/debug/app-debug.apk) via `install -r`, verified `Bound services:{Service[label=ISHA...]}` active, `NO_SCHEDULED_ISHA_ALARMS`, `animator_duration_scale = 1.0`, and `MainActivity` warm launch `Status: ok`. Remaining Phase 2 scope: Layer-01 OAuth connectors (Gmail/YouTube/Calendar/Instagram), Video Studio (`VID-125..130`), MCP Client / external Plugin SDK.
+
+---
+
+### Post-Update `2026-12-05` — Option B (Phase 2A): Layer-05 AI Vision Screen Control & External MCP Client (`96/96` JUnit + `LAVA LEX402`)
+
+- **JVM Test Suite & Manifests:** `./gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:processReleaseManifest :app:processReleaseManifestForPackage --console=plain` (`BUILD SUCCESSFUL`) — **`96` tests across `12` suites (`96` PASS, `0` FAIL, `0` SKIPPED)** ([PluginEcosystemTest.kt](file:///d:/Projects/aura_shell_backup/android/app/src/test/kotlin/com/aura/assistant/PluginEcosystemTest.kt) `6/6` PASS). Release manifests retain `0` `IshaAdbReceiver` entries and `usesCleartextTraffic="false"`; Debug allows cleartext strictly on `127.0.0.1`/`localhost` via [debug_network_security_config.xml](file:///d:/Projects/aura_shell_backup/android/app/src/debug/res/xml/debug_network_security_config.xml).
+- **Implemented Modules:**
+  - Layer-05 AI Vision: [IshaScreenVisionEngine.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/plugins/IshaScreenVisionEngine.kt), [IshaGatewayConfig.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/config/IshaGatewayConfig.kt) (`getGenerateContentUrl`), [UniversalAppController.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/plugins/UniversalAppController.kt) (automatic Layer-05 fallback on sparse/unmatched screens).
+  - External MCP Client & Dynamic Tooling: [McpClientManager.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/plugins/McpClientManager.kt), [IshaPluginRegistry.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/plugins/IshaPluginRegistry.kt), [IshaPluginManager.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/plugins/IshaPluginManager.kt), [IshaToolRegistry.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ai/IshaToolRegistry.kt) (`analyze_screen_vision`, `list_mcp_servers`, `sync_mcp_server`, `mcp_*` execution & dynamic schemas), [ToolRegistry.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/tools/ToolRegistry.kt), [IshaToolRouter.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ai/IshaToolRouter.kt), [GeminiChatService.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ai/GeminiChatService.kt), [RetryPolicy.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/execution/RetryPolicy.kt), [ExecutionVerifier.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/execution/ExecutionVerifier.kt).
+  - UI & Pills: [IshaPluginStoreScreen.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ui/screens/IshaPluginStoreScreen.kt) (`+ MCP` action, `AddMcpServerDialog`, `Sync Now` / `Remove`), [IshaComponents.kt](file:///d:/Projects/aura_shell_backup/android/app/src/main/kotlin/com/aura/assistant/ui/components/IshaComponents.kt) (single-line `"✓ Completed"` pill guard).
+- **Post-Edit Hardware Verification (`Z33224AB054271`, `com.isha.assistant.test`, `task-13903`):**
+  - `V1_INSPECT`: `analyze_screen_vision` (`3017ms` tool latency, `verified=true`) described Settings screen.
+  - `V2_TAP`: `analyze_screen_vision` (`3806ms` tool latency, `verified=true`) located & tapped `'Battery'` via Accessibility screenshot + `dispatchGesture` + verified transition.
+  - Live `adb reverse tcp:8797` HTTP MCP (`BossLabMCP`): `+ MCP` UI dialog added server (`10 -> 11` cards), chat called `mcp_bosslabmcp_1238_boss_project_pulse` (`89ms`, `verified=true`) and `list_mcp_servers` (`13ms`, `verified=true`), `Mcp-Session-Id` + Bearer token verified on wire, token redacted in UI/logs.
+- **Daily App Upgraded (`com.isha.assistant`, `task-13912`):** `install -r app-debug.apk`, Accessibility active, `NO_SCHEDULED_ISHA_ALARMS`, `animator_duration_scale = 1.0`, warm launch `Status: ok`. Remaining Phase 2 scope: Video Studio (`Media3`), Layer-01 OAuth connectors (Gmail/YouTube/Calendar/Instagram), signed APK Plugin SDK.

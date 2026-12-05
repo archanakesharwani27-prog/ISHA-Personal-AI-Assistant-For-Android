@@ -88,9 +88,15 @@ object IshaToolRouter {
         "press_system_key",
         "autonomous_ui_action",
         "universal_app_control",
+        "analyze_screen_vision",
         "discover_installed_apps",
         "list_app_workflows",
         "cross_app_workflow"
+    )
+
+    val MCP_META_TOOLS = setOf(
+        "list_mcp_servers",
+        "sync_mcp_server"
     )
 
     val TIME_PRODUCTIVITY_TOOLS = setOf(
@@ -296,7 +302,12 @@ object IshaToolRouter {
     )
 
     private val SCREEN_INTERACTIVE_PATTERN = Pattern.compile(
-        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|popup|ad hatao|skip ad|dismiss|dialog|clipboard|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao|screen dekho|screen par|inspect|ui elements|universal_app_control)\\b",
+        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|popup|ad hatao|skip ad|dismiss|dialog|clipboard|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao|screen dekho|screen par|inspect|ui elements|universal_app_control|analyze_screen_vision|ai vision|vision se|screen samjho)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val MCP_META_PATTERN = Pattern.compile(
+        "\\b(mcp|connector|connectors|remote tool|remote tools|sync_mcp_server|list_mcp_servers)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -375,6 +386,14 @@ object IshaToolRouter {
         }
         if (CODE_AND_FILE_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(CODE_AND_FILE_TOOLS)
+        }
+        if (MCP_META_PATTERN.matcher(clean).find()) {
+            selectedNames.addAll(MCP_META_TOOLS)
+        }
+        if (!isComplaint) {
+            try {
+                selectedNames.addAll(com.aura.assistant.plugins.McpClientManager.matchToolsForPrompt(context, clean))
+            } catch (_: Throwable) {}
         }
 
         // Cross-domain status bridge: if user asks status about wifi/bluetooth/hotspot/data, ensure diagnostics tools are present
@@ -469,6 +488,6 @@ object IshaToolRouter {
             context = context
         )
         if (selectedNames.isEmpty()) return null
-        return IshaToolRegistry.getSpecificToolDeclarations(selectedNames)
+        return IshaToolRegistry.getSpecificToolDeclarations(selectedNames, context)
     }
 }

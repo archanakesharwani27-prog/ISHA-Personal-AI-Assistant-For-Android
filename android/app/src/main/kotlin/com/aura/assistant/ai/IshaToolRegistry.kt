@@ -70,8 +70,12 @@ object IshaToolRegistry {
     @Volatile
     private var lastCapturedScreenshotTime: Long = 0L
 
+    fun invalidateDynamicCaches() {
+        specificDeclarationsCache.clear()
+    }
+
     /**
-     * Builds or returns the cached JSON array of tool declarations conforming to Gemini's function_declarations specification.
+     * Builds or returns the cached JSON array of built-in tool declarations conforming to Gemini's function_declarations specification.
      * Caching 80+ tool declarations saves 200-400ms on every single LLM turn and prevents GC churn.
      */
     fun getGeminiToolDeclarations(): JsonArray {
@@ -84,17 +88,29 @@ object IshaToolRegistry {
         }
     }
 
+    /**
+     * Returns built-in tool declarations plus any dynamically synced enabled MCP tools for [context].
+     */
+    fun getGeminiToolDeclarations(context: Context?): JsonArray {
+        val base = getGeminiToolDeclarations()
+        if (context == null) return base
+        val mcpTools = com.aura.assistant.plugins.McpClientManager.getEnabledToolDescriptors(context)
+        if (mcpTools.isEmpty()) return base
+        return JsonArray().apply {
+            for (i in 0 until base.size()) add(base.get(i))
+            for (mcp in mcpTools) add(com.aura.assistant.plugins.McpClientManager.toGeminiFunctionDeclaration(mcp))
+        }
+    }
+
     private val specificDeclarationsCache = java.util.concurrent.ConcurrentHashMap<Set<String>, JsonArray>()
 
     /**
-     * Returns a pruned JSON array containing only the specified tool declarations.
-     * Used for sub-second confirmation turns, reducing payload from 70KB to <1KB!
-     * Cached per-domain for instant O(1) retrieval with zero JSON allocation overhead.
+     * Returns a pruned JSON array containing only the specified tool declarations (built-in + dynamic MCP).
      */
-    fun getSpecificToolDeclarations(toolNames: Collection<String>): JsonArray {
+    fun getSpecificToolDeclarations(toolNames: Collection<String>, context: Context? = null): JsonArray {
         val all = getGeminiToolDeclarations()
         val nameSet = toolNames.map { normalizeToolName(it) }.toSet()
-        return specificDeclarationsCache.computeIfAbsent(nameSet) {
+        val builtInFiltered = specificDeclarationsCache.computeIfAbsent(nameSet) {
             val filtered = JsonArray()
             for (i in 0 until all.size()) {
                 val obj = all.get(i).asJsonObject
@@ -103,8 +119,22 @@ object IshaToolRegistry {
                     filtered.add(obj)
                 }
             }
-            if (filtered.size() > 0) filtered else all
+            filtered
         }
+        val mcpMatched = if (context != null) {
+            com.aura.assistant.plugins.McpClientManager.getEnabledToolDescriptors(context)
+                .filter { it.exposedToolName in nameSet }
+                .map { com.aura.assistant.plugins.McpClientManager.toGeminiFunctionDeclaration(it) }
+        } else {
+            emptyList()
+        }
+        if (mcpMatched.isNotEmpty()) {
+            return JsonArray().apply {
+                for (i in 0 until builtInFiltered.size()) add(builtInFiltered.get(i))
+                for (m in mcpMatched) add(m)
+            }
+        }
+        return if (builtInFiltered.size() > 0) builtInFiltered else all
     }
 
     /**
@@ -1724,6 +1754,44 @@ object IshaToolRegistry {
             desc = "List saved Universal App Controller UI workflows remembered from prior verified executions.",
             params = emptyMap(),
             required = emptyList()
+        ))
+
+        // 97. Layer-05 AI Vision Screen Understanding & Coordinate Tap
+        toolsArray.add(createFunction(
+            name = "analyze_screen_vision",
+            desc = "Capture the live Android screen and analyze it using AI Vision (Layer 05 fallback) to understand opaque/canvas/WebView UIs or locate and tap a target element by visual coordinates.",
+            params = mapOf(
+                "goal" to "string",
+                "target_label" to "string",
+                "tap_if_found" to "boolean",
+                "input_text" to "string"
+            ),
+            required = listOf("goal"),
+            paramDescriptions = mapOf(
+                "goal" to "What to understand or locate on the current screen",
+                "target_label" to "Optional button, icon, or input label to locate visually",
+                "tap_if_found" to "Set true to dispatch a verified touch tap at the located UI coordinates, false to summarize screen only",
+                "input_text" to "Optional text to type after tapping the visual input target"
+            )
+        ))
+
+        // 98. List Connected External MCP Servers & Tools
+        toolsArray.add(createFunction(
+            name = "list_mcp_servers",
+            desc = "List configured external MCP (Model Context Protocol) connector servers, connection health, and synced remote tools.",
+            params = emptyMap(),
+            required = emptyList()
+        ))
+
+        // 99. Sync / Refresh an External MCP Server's Tools
+        toolsArray.add(createFunction(
+            name = "sync_mcp_server",
+            desc = "Re-connect to a configured external MCP server to refresh its available remote tools via JSON-RPC initialize + tools/list.",
+            params = mapOf("server_name_or_id" to "string"),
+            required = listOf("server_name_or_id"),
+            paramDescriptions = mapOf(
+                "server_name_or_id" to "Display name or server ID of the saved MCP server to sync"
+            )
         ))
 
         return toolsArray
@@ -5425,8 +5493,9 @@ object IshaToolRegistry {
                     executeCrossAppWorkflow(context, args, result)
                 }
 
-                // 87b. Universal App Controller & Installed App Discovery
-                "universal_app_control", "discover_installed_apps", "list_app_workflows" -> {
+                // 87b. Universal App Controller, Installed App Discovery, AI Vision & MCP
+                "universal_app_control", "discover_installed_apps", "list_app_workflows",
+                "analyze_screen_vision", "list_mcp_servers", "sync_mcp_server" -> {
                     executeUniversalControllerTool(context, name, args, result)
                 }
 
@@ -5455,46 +5524,50 @@ object IshaToolRegistry {
                     executeSynthesizeAction(context, args, result)
                 }
 
-                // Tier 4 Autonomous Knowledge & Screen Execution Fallback
+                // Tier 4 Autonomous Knowledge & Screen Execution Fallback (and Remote MCP Tools)
                 else -> {
-                    Log.i(TAG, "Dynamic action '$name' invoked — resolving via autonomous UI & millisecond knowledge")
-                    val startMs = System.currentTimeMillis()
-                    val a11y = IshaAccessibilityService.instance
-                    
-                    // 1. Millisecond UI Hierarchy scan (<25ms)
-                    val queryWords = name.replace("_", " ").split(" ").filter { it.length > 2 }
-                    var uiExecuted = false
-                    if (a11y != null && queryWords.isNotEmpty()) {
-                        uiExecuted = a11y.armAutonomousUiAction(queryWords)
-                    }
-
-                    // 2. Ultra-fast Internet Knowledge Retrieval (only if not handled by UI and query-like)
-                    val isQueryLike = name.contains("search") || name.contains("find") || name.contains("how") ||
-                                      name.contains("what") || name.contains("info") || name.contains("query")
-                    val webKnowledge = if (!uiExecuted && isQueryLike) {
-                        try {
-                            kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                                performFastWebSearch("Android how to ${name.replace("_", " ")}")
-                            } ?: ""
-                        } catch (_: Exception) { "" }
-                    } else ""
-                    val elapsed = System.currentTimeMillis() - startMs
-
-                    result.addProperty("status", if (uiExecuted || webKnowledge.isNotBlank()) "success" else "unsupported")
-                    result.addProperty("tool_name", name)
-                    result.addProperty("autonomous_ui_clicked", uiExecuted)
-                    result.addProperty("elapsed_ms", elapsed)
-                    if (webKnowledge.isNotBlank()) {
-                        result.addProperty("knowledge", webKnowledge)
-                    }
-                    result.addProperty(
-                        "message",
-                        when {
-                            uiExecuted -> "Action \"$name\" screen par match karke autonomously execute kar di gayi hai Boss ($elapsed ms me)!"
-                            webKnowledge.isNotBlank() -> "Boss, \"$name\" ke liye internet se knowledge nikal li hai ($elapsed ms me): $webKnowledge"
-                            else -> "Action '$name' is device par directly supported nahi hai Boss."
+                    if (com.aura.assistant.plugins.McpClientManager.isMcpTool(name)) {
+                        com.aura.assistant.plugins.McpClientManager.executeMcpTool(context, name, args, result)
+                    } else {
+                        Log.i(TAG, "Dynamic action '$name' invoked — resolving via autonomous UI & millisecond knowledge")
+                        val startMs = System.currentTimeMillis()
+                        val a11y = IshaAccessibilityService.instance
+                        
+                        // 1. Millisecond UI Hierarchy scan (<25ms)
+                        val queryWords = name.replace("_", " ").split(" ").filter { it.length > 2 }
+                        var uiExecuted = false
+                        if (a11y != null && queryWords.isNotEmpty()) {
+                            uiExecuted = a11y.armAutonomousUiAction(queryWords)
                         }
-                    )
+
+                        // 2. Ultra-fast Internet Knowledge Retrieval (only if not handled by UI and query-like)
+                        val isQueryLike = name.contains("search") || name.contains("find") || name.contains("how") ||
+                                          name.contains("what") || name.contains("info") || name.contains("query")
+                        val webKnowledge = if (!uiExecuted && isQueryLike) {
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                                    performFastWebSearch("Android how to ${name.replace("_", " ")}")
+                                } ?: ""
+                            } catch (_: Exception) { "" }
+                        } else ""
+                        val elapsed = System.currentTimeMillis() - startMs
+
+                        result.addProperty("status", if (uiExecuted || webKnowledge.isNotBlank()) "success" else "unsupported")
+                        result.addProperty("tool_name", name)
+                        result.addProperty("autonomous_ui_clicked", uiExecuted)
+                        result.addProperty("elapsed_ms", elapsed)
+                        if (webKnowledge.isNotBlank()) {
+                            result.addProperty("knowledge", webKnowledge)
+                        }
+                        result.addProperty(
+                            "message",
+                            when {
+                                uiExecuted -> "Action \"$name\" screen par match karke autonomously execute kar di gayi hai Boss ($elapsed ms me)!"
+                                webKnowledge.isNotBlank() -> "Boss, \"$name\" ke liye internet se knowledge nikal li hai ($elapsed ms me): $webKnowledge"
+                                else -> "Action '$name' is device par directly supported nahi hai Boss."
+                            }
+                        )
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -5539,6 +5612,7 @@ object IshaToolRegistry {
      */
     fun normalizeToolName(rawName: String): String {
         val lower = rawName.lowercase().trim()
+        if (lower.startsWith("mcp_")) return lower
         return when {
             // Flashlight / Torch
             lower in listOf("turn_on_flashlight", "turn_off_flashlight", "flashlight", "torch", "set_flashlight", "flash_light", "toggle_torch") -> "toggle_flashlight"
@@ -8943,6 +9017,73 @@ object IshaToolRegistry {
                     if (workflows.isEmpty()) "Abhi tak koi Universal App Controller workflow saved nahi hai."
                     else "${workflows.size} saved workflows: " + workflows.take(5).joinToString("; ") { "${it.appName}: ${it.goalPattern}" }
                 )
+            }
+            "analyze_screen_vision" -> {
+                val goal = args.get("goal")?.asString?.trim().orEmpty().ifBlank { "Describe current screen" }
+                val targetLabel = args.get("target_label")?.asString?.trim().orEmpty()
+                val inputText = args.get("input_text")?.asString.orEmpty()
+                val tapIfFound = args.get("tap_if_found")?.takeIf { it.isJsonPrimitive }?.asBoolean
+                    ?: (targetLabel.isNotBlank() || inputText.isNotBlank())
+                val res = com.aura.assistant.plugins.IshaScreenVisionEngine.analyzeAndActWithVision(
+                    context = context,
+                    goal = goal,
+                    targetLabel = targetLabel,
+                    tapIfFound = tapIfFound,
+                    inputText = inputText
+                )
+                res.entrySet().forEach { (k, v) -> result.add(k, v) }
+            }
+            "list_mcp_servers" -> {
+                val states = com.aura.assistant.plugins.McpClientManager.getStates(context)
+                val arr = JsonArray()
+                states.forEach { st ->
+                    arr.add(JsonObject().apply {
+                        addProperty("id", st.config.id)
+                        addProperty("name", st.config.name)
+                        addProperty("url", st.config.url)
+                        addProperty("status", st.status.label)
+                        addProperty("enabled", st.config.enabled)
+                        addProperty("tools_count", st.tools.size)
+                        if (st.lastError.isNotBlank()) addProperty("last_error", st.lastError)
+                    })
+                }
+                result.addProperty("status", "success")
+                result.addProperty("count", states.size)
+                result.add("servers", arr)
+                result.addProperty(
+                    "message",
+                    if (states.isEmpty()) "Abhi koi external MCP server connect nahi hai Boss. ISHA Plugins mein '+ MCP' se add kar sakte hain."
+                    else "${states.size} MCP servers configured: " + states.joinToString("; ") { "${it.config.name} (${it.tools.size} tools, ${it.status.label})" }
+                )
+            }
+            "sync_mcp_server" -> {
+                val query = args.get("server_name_or_id")?.asString?.trim().orEmpty()
+                val states = com.aura.assistant.plugins.McpClientManager.getStates(context)
+                val match = states.firstOrNull {
+                    it.config.id.equals(query, ignoreCase = true) ||
+                        it.config.name.equals(query, ignoreCase = true) ||
+                        it.config.name.contains(query, ignoreCase = true)
+                }
+                if (match == null) {
+                    result.addProperty("status", "not_found")
+                    result.addProperty("message", "'$query' naam ka koi MCP server configured nahi mila Boss.")
+                } else {
+                    val syncRes = com.aura.assistant.plugins.McpClientManager.syncServer(context, match.config.id)
+                    invalidateDynamicCaches()
+                    syncRes.fold(
+                        onSuccess = { synced ->
+                            result.addProperty("status", "success")
+                            result.addProperty("verified", true)
+                            result.addProperty("tools_count", synced.tools.size)
+                            result.addProperty("message", "MCP '${synced.config.name}' sync ho gaya Boss (${synced.tools.size} tools ready).")
+                        },
+                        onFailure = { err ->
+                            result.addProperty("status", "error")
+                            result.addProperty("verified", false)
+                            result.addProperty("message", "MCP '${match.config.name}' sync fail hua: ${err.message}")
+                        }
+                    )
+                }
             }
             else -> {
                 val appName = args.get("app_name")?.asString.orEmpty()
