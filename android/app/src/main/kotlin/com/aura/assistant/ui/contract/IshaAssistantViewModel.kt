@@ -176,6 +176,9 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     private val _isApiKeyScreenVisible = MutableStateFlow(false)
     val isApiKeyScreenVisible: StateFlow<Boolean> = _isApiKeyScreenVisible.asStateFlow()
 
+    private val _isPluginStoreVisible = MutableStateFlow(false)
+    val isPluginStoreVisible: StateFlow<Boolean> = _isPluginStoreVisible.asStateFlow()
+
     // ── Reactive Settings State ───────────────────────────────────────────────
     val settingsState = com.aura.assistant.ui.components.IshaSettingsManager.settingsState
     val personaConfig = com.aura.assistant.data.IshaPersonaPreferences.personaConfigFlow
@@ -1233,6 +1236,9 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
     fun showApiKeyScreen() { _isApiKeyScreenVisible.value = true }
     fun hideApiKeyScreen() { _isApiKeyScreenVisible.value = false }
+
+    fun showPluginStore() { _isPluginStoreVisible.value = true }
+    fun hidePluginStore() { _isPluginStoreVisible.value = false }
 
     fun setWakeWordEnabled(enabled: Boolean) {
         _isWakeWordEnabled.value = enabled

@@ -102,6 +102,7 @@ fun IshaSettingsSheet(
     onClearAllChats: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onOpenApiKeyEntry: () -> Unit = {},
+    onOpenPluginStore: () -> Unit = {},
     onLogout: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -214,6 +215,10 @@ fun IshaSettingsSheet(
                         onOpenDiagnostics = {
                             onDismiss()
                             onOpenDiagnostics()
+                        },
+                        onOpenPluginStore = {
+                            onDismiss()
+                            onOpenPluginStore()
                         },
                         onClearChats = { showClearConfirm = true },
                         onLogout = {
@@ -477,6 +482,7 @@ private fun MainSettingsView(
     onNavigate: (SettingsPage) -> Unit,
     onOpenApiKey: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onOpenPluginStore: () -> Unit = {},
     onClearChats: () -> Unit,
     onLogout: () -> Unit,
     onDone: () -> Unit
@@ -573,6 +579,17 @@ private fun MainSettingsView(
             subtitle = if (hasCustomKeySet) ApiKeyManager.maskKey(userCustomKey) else "Isha Cloud (Zero-Key Active)",
             badgeText = if (hasCustomKeySet) "Custom" else "Free",
             onClick = onOpenApiKey
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        SettingsNavigationRow(
+            icon = Icons.Default.Extension,
+            iconTint = Color(0xFF38BDF8),
+            title = "ISHA Plugins & Connectors",
+            subtitle = "Toggle capabilities, permissions, Universal Controller & logs",
+            badgeText = "Ecosystem",
+            onClick = onOpenPluginStore
         )
 
         Spacer(modifier = Modifier.height(20.dp))
@@ -2178,6 +2195,7 @@ fun AuraSettingsSheet(
     onClearAllChats: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onOpenApiKeyEntry: () -> Unit = {},
+    onOpenPluginStore: () -> Unit = {},
     onLogout: () -> Unit = {},
     onDismiss: () -> Unit
 ) = IshaSettingsSheet(

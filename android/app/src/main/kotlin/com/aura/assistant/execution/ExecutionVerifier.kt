@@ -199,6 +199,15 @@ object ExecutionVerifier {
                 "make_call", "accept_call", "decline_call" -> verifyCallAction(context, toolName, executionResult)
                 "screen_tap", "find_and_tap", "autonomous_ui_action", "dismiss_screen_popups" ->
                     verifyUiAction(context, toolName, executionResult)
+                "universal_app_control" -> {
+                    val verified = status == "success" && executionResult?.get("verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "Universal controller state checked."
+                    VerificationEvidence(verified, msg, "universal_ui_readback")
+                }
+                "discover_installed_apps", "list_app_workflows" -> {
+                    val ok = status == "success"
+                    VerificationEvidence(ok, executionResult?.get("message")?.asString ?: "Plugin registry read.", "local_plugin_query")
+                }
                 "screen_scroll" -> verifyScreenScroll(arguments, executionResult)
                 "take_screenshot" -> verifyTakeScreenshot(executionResult)
                 "press_system_key" -> verifyPressSystemKey(context, arguments, executionResult)

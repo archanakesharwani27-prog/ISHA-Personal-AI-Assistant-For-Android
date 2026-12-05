@@ -40,7 +40,8 @@ data class RetryPolicy(
         fun getToolTimeout(toolName: String): Long {
             return when (toolName) {
                 "chat_on_whatsapp", "send_whatsapp", "send_whatsapp_media" -> 15_000L
-                "install_store_app", "autonomous_ui_action", "cross_app_workflow" -> 20_000L
+                "install_store_app", "autonomous_ui_action", "cross_app_workflow", "universal_app_control" -> 20_000L
+                "discover_installed_apps", "list_app_workflows" -> 10_000L
                 "web_search", "search_internet", "get_weather", "get_latest_news", "identify_caller" -> 12_000L
                 "take_screenshot", "screen_tap", "find_and_tap" -> 5_000L
                 "toggle_flashlight", "set_volume", "set_brightness", "get_battery_status" -> 1_500L

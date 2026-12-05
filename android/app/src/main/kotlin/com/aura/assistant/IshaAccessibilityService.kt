@@ -3534,6 +3534,27 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         return com.aura.assistant.execution.ScreenControlPolicy.exactInputText(text, screenControls(root, clicks = false).map { it.first })
     }
 
+    fun inspectScreenControls(expectedPackage: String? = null): Pair<String, List<com.aura.assistant.execution.ScreenControl>>? {
+        val root = currentInteractionRoot(expectedPackage) ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        val controls = screenControls(root, clicks = true).map { it.first }
+        return pkg to controls
+    }
+
+    fun clickControlByKey(key: String, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        val match = screenControls(root, clicks = true).firstOrNull { it.first.key == key } ?: return false
+        if (!match.first.visible || !match.first.enabled) return false
+        return clickNodeOrTap(match.second)
+    }
+
+    fun typeIntoControlByKey(key: String, text: String, expectedPackage: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        val match = screenControls(root, clicks = false).firstOrNull { it.first.key == key } ?: return false
+        if (!match.first.visible || !match.first.enabled || match.first.password) return false
+        return typeIntoNode(match.second, text)
+    }
+
     private fun currentInteractionRoot(expectedPackage: String?): AccessibilityNodeInfo? {
         if (!canInteractWithScreen()) return null
         return rootInActiveWindow?.takeIf { expectedPackage == null || it.packageName?.toString() == expectedPackage }

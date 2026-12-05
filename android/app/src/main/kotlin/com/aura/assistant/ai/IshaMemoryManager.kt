@@ -622,6 +622,11 @@ Boss ka supreme adesh: User bina mobile ko touch kiye, sirf voice commands se po
         val lessonsSection = com.aura.assistant.memory.ExperienceMemory.formatLessonsForPrompt(context)
         val contactSection = IshaContactMemoryManager.buildPromptContext(context)
         val liveContextSection = buildLiveContextSection(context)
+        val activePluginsSection = try {
+            com.aura.assistant.plugins.IshaPluginManager.formatActivePluginsForPrompt(context)
+        } catch (_: Throwable) {
+            ""
+        }
         val resolvedSalutation = com.aura.assistant.data.IshaPersonaPreferences.getResolvedSalutation(context, userName)
         val personaConfig = com.aura.assistant.data.IshaPersonaPreferences.getPersonaConfig(context)
 
@@ -646,7 +651,7 @@ TEMPORAL MATRIX:
 - Present (Aaj): $todayDateStr | Session anchor: $currentTimeStr ($timeOfDay) — ALWAYS call get_current_time for live time/date, never guess from session time.
 - Past: Yesterday $yesterdayDateStr | Day before $dayBeforeYesterdayStr
 - Future: Tomorrow $tomorrowDateStr | Day after $dayAfterTomorrowStr
-${if (learnedRulesSection.isNotBlank()) "\n$learnedRulesSection" else ""}${if (memorySection.isNotBlank()) "\n$memorySection" else ""}${if (contactSection.isNotBlank()) "\n$contactSection" else ""}${if (lessonsSection.isNotBlank()) "\n$lessonsSection" else ""}${if (liveContextSection.isNotBlank()) "\n$liveContextSection" else ""}$activeToolsHint
+${if (learnedRulesSection.isNotBlank()) "\n$learnedRulesSection" else ""}${if (memorySection.isNotBlank()) "\n$memorySection" else ""}${if (contactSection.isNotBlank()) "\n$contactSection" else ""}${if (lessonsSection.isNotBlank()) "\n$lessonsSection" else ""}${if (liveContextSection.isNotBlank()) "\n$liveContextSection" else ""}${if (activePluginsSection.isNotBlank()) "\n$activePluginsSection" else ""}$activeToolsHint
 
 CORE EXECUTION & HONESTY RULES:
 1. ZERO HALLUCINATION: Kabhi bina tool call kiye "kar diya / bhej diya / set ho gaya" mat bolo. Tool missing ya error ho toh sach batao.
@@ -754,6 +759,7 @@ $memorySection
 $contactSection
 $lessonsSection
 $liveContextSection
+${if (activePluginsSection.isNotBlank()) activePluginsSection else ""}
 
 
 CORE INTELLIGENCE FRAMEWORK — CLAUDE SONNET + GPT-4o FUSION ENGINE

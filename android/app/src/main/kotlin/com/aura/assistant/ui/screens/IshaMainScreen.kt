@@ -86,6 +86,7 @@ fun IshaMainScreen(
     val voiceLanguage by viewModel.voiceLanguage.collectAsState()
     val isSoundEnabled by viewModel.isSoundEnabled.collectAsState()
     val isApiKeyScreenVisible by viewModel.isApiKeyScreenVisible.collectAsState()
+    val isPluginStoreVisible by viewModel.isPluginStoreVisible.collectAsState()
     val settingsState by viewModel.settingsState.collectAsState()
     val personaConfig by viewModel.personaConfig.collectAsState()
     var isDiagnosticsVisible by remember { mutableStateOf(false) }
@@ -182,6 +183,10 @@ fun IshaMainScreen(
                     onOpenApiKeyEntry = {
                         coroutineScope.launch { drawerState.close() }
                         viewModel.showApiKeyScreen()
+                    },
+                    onOpenPluginStore = {
+                        coroutineScope.launch { drawerState.close() }
+                        viewModel.showPluginStore()
                     },
                     userProfile = userProfile,
                     onLogout = {
@@ -360,6 +365,7 @@ fun IshaMainScreen(
                     onClearAllChats = { viewModel.clearAllChats() },
                     onOpenDiagnostics = { isDiagnosticsVisible = true },
                     onOpenApiKeyEntry = { viewModel.showApiKeyScreen() },
+                    onOpenPluginStore = { viewModel.showPluginStore() },
                     onLogout = onLogout,
                     onDismiss = { viewModel.hideSettings() }
                 )
@@ -376,6 +382,18 @@ fun IshaMainScreen(
             if (isApiKeyScreenVisible) {
                 IshaApiKeyScreen(
                     onBack = { viewModel.hideApiKeyScreen() }
+                )
+            }
+
+            // ── ISHA Plugin Store Screen ─────────────────────────────────────
+            AnimatedVisibility(
+                visible = isPluginStoreVisible,
+                enter = fadeIn() + slideInHorizontally(initialOffsetX = { it }),
+                exit = fadeOut() + slideOutHorizontally(targetOffsetX = { it })
+            ) {
+                IshaPluginStoreScreen(
+                    themePrimary = personaConfig.themePalette.primaryColor,
+                    onBack = { viewModel.hidePluginStore() }
                 )
             }
 

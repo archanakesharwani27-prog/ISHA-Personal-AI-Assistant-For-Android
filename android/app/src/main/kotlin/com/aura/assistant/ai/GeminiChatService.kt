@@ -271,7 +271,8 @@ class GeminiChatService(private val context: Context) {
             hasImage = effectiveImageBytes != null,
             hasPendingToolTurn = hasPendingToolTurn,
             recentTools = recentToolNames,
-            recentUserPrompts = recentUserPrompts
+            recentUserPrompts = recentUserPrompts,
+            context = context
         )
         val toolsForTurn = if (routedToolNames.isNotEmpty()) {
             IshaToolRegistry.getSpecificToolDeclarations(routedToolNames)
@@ -611,7 +612,7 @@ class GeminiChatService(private val context: Context) {
             val declarations = if (needsFollowUpTools || cleanOrigPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || cleanOrigPrompt.contains(",")) {
                 val followUpSet = mutableSetOf<String>().apply {
                     addAll(executedNames)
-                    addAll(IshaToolRouter.resolveToolNamesForPrompt(cleanOrigPrompt, recentTools = executedNames.toList()))
+                    addAll(IshaToolRouter.resolveToolNamesForPrompt(cleanOrigPrompt, recentTools = executedNames.toList(), context = context))
                     if (needsFollowUpTools) {
                         addAll(setOf("send_whatsapp", "send_whatsapp_media", "share_media", "stop_continuous_chat", "read_screen_text"))
                     }
@@ -813,7 +814,8 @@ class GeminiChatService(private val context: Context) {
                 hasImage = hasAttachedImage,
                 hasPendingToolTurn = hasPendingToolTurn,
                 recentTools = recentToolNames,
-                recentUserPrompts = recentUserPrompts
+                recentUserPrompts = recentUserPrompts,
+                context = context
             )
         }
         val routedDeclarations = preRoutedDeclarations ?: if (resolvedToolNames.isNotEmpty()) {

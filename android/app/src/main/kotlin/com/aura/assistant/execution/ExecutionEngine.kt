@@ -79,6 +79,32 @@ object ExecutionEngine {
         )
         val startTime = System.currentTimeMillis()
 
+        // ── Stage 0: PLUGIN GOVERNANCE ───────────────────────────────────
+        val (pluginPermitted, pluginDeniedReason) = try {
+            com.aura.assistant.plugins.IshaPluginManager.isToolPermitted(context, tool.name)
+        } catch (_: Throwable) {
+            Pair(true, null)
+        }
+        if (!pluginPermitted) {
+            val msg = pluginDeniedReason ?: "Plugin for '${tool.name}' is disabled."
+            try {
+                com.aura.assistant.plugins.IshaPluginManager.recordPluginExecution(
+                    context = context,
+                    toolName = tool.name,
+                    success = false,
+                    verified = false,
+                    summary = msg,
+                    durationMs = System.currentTimeMillis() - startTime
+                )
+            } catch (_: Throwable) {}
+            return ToolResult(
+                toolId = tool.id,
+                callId = callId,
+                status = ToolStatus.UNAVAILABLE,
+                message = msg
+            )
+        }
+
         // ── Stage 1: DISCOVER & Stage 2: VALIDATE ───────────────────────
         val availability = tool.isAvailable(toolContext)
         if (availability != CapabilityStatus.AVAILABLE) {
@@ -294,6 +320,18 @@ object ExecutionEngine {
         success: Boolean
     ) {
         val reason = result.error?.message ?: result.message
+        try {
+            val layerUsed = com.aura.assistant.plugins.IshaPluginManager.resolveLayerForTool(context, tool.name)
+            com.aura.assistant.plugins.IshaPluginManager.recordPluginExecution(
+                context = context,
+                toolName = tool.name,
+                layer = layerUsed,
+                success = success,
+                verified = result.evidence?.verified == true,
+                summary = reason?.takeIf { it.isNotBlank() } ?: tool.name,
+                durationMs = result.durationMs
+            )
+        } catch (_: Throwable) {}
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             try {
                 com.aura.assistant.memory.ExperienceMemory.recordExecutionLesson(

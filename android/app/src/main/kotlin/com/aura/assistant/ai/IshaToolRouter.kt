@@ -87,6 +87,9 @@ object IshaToolRouter {
         "unlock_device",
         "press_system_key",
         "autonomous_ui_action",
+        "universal_app_control",
+        "discover_installed_apps",
+        "list_app_workflows",
         "cross_app_workflow"
     )
 
@@ -127,6 +130,9 @@ object IshaToolRouter {
     val APPS_NAV_TOOLS = setOf(
         "open_app",
         "perform_app_action",
+        "universal_app_control",
+        "discover_installed_apps",
+        "list_app_workflows",
         "install_store_app",
         "open_camera",
         "navigate_maps",
@@ -275,7 +281,7 @@ object IshaToolRouter {
     )
 
     private val APPS_NAV_PATTERN = Pattern.compile(
-        "\\b(open|kholo|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency)\\b",
+        "\\b(open|kholo|khol|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency|installed|discover apps|discover_installed_apps|universal_app_control|list_app_workflows|workflow|workflows|universal controller)\\b|\\bapps?\\s+installed\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -290,7 +296,7 @@ object IshaToolRouter {
     )
 
     private val SCREEN_INTERACTIVE_PATTERN = Pattern.compile(
-        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|popup|ad hatao|skip ad|dismiss|dialog|clipboard|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao|screen dekho|screen par)\\b",
+        "\\b(tap|tap on|click|click kar|touch|scroll|scroll down|scroll up|swipe|screenshot|screen shot|screen capture|popup|ad hatao|skip ad|dismiss|dialog|clipboard|button dabao|dabao|daba do|back jao|go back|home screen|home jao|recent apps|recents|notification bar|notifications|piche jao|screen dekho|screen par|inspect|ui elements|universal_app_control)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -313,7 +319,8 @@ object IshaToolRouter {
         hasImage: Boolean = false,
         hasPendingToolTurn: Boolean = false,
         recentTools: List<String> = emptyList(),
-        recentUserPrompts: List<String> = emptyList()
+        recentUserPrompts: List<String> = emptyList(),
+        context: android.content.Context? = null
     ): Set<String> {
         val clean = prompt
             .substringBefore("\n\n[Decisions from this chat]")
@@ -435,7 +442,11 @@ object IshaToolRouter {
             }
         }
 
-        return selectedNames
+        return try {
+            com.aura.assistant.plugins.IshaPluginManager.filterEnabledToolNames(context, selectedNames)
+        } catch (_: Throwable) {
+            selectedNames
+        }
     }
 
     /**
@@ -446,14 +457,16 @@ object IshaToolRouter {
         hasImage: Boolean = false,
         hasPendingToolTurn: Boolean = false,
         recentTools: List<String> = emptyList(),
-        recentUserPrompts: List<String> = emptyList()
+        recentUserPrompts: List<String> = emptyList(),
+        context: android.content.Context? = null
     ): JsonArray? {
         val selectedNames = resolveToolNamesForPrompt(
             prompt = prompt,
             hasImage = hasImage,
             hasPendingToolTurn = hasPendingToolTurn,
             recentTools = recentTools,
-            recentUserPrompts = recentUserPrompts
+            recentUserPrompts = recentUserPrompts,
+            context = context
         )
         if (selectedNames.isEmpty()) return null
         return IshaToolRegistry.getSpecificToolDeclarations(selectedNames)

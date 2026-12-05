@@ -223,6 +223,7 @@ fun IshaDrawer(
     onClearAllChats: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenApiKeyEntry: () -> Unit = {},
+    onOpenPluginStore: () -> Unit = {},
     userProfile: UserProfile = UserProfile(),
     onLogout: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -382,6 +383,56 @@ fun IshaDrawer(
             HorizontalDivider(color = ChatGptBorderSubtle, thickness = 1.dp, modifier = Modifier.padding(vertical = 10.dp))
 
             // ── Drawer Footer Items ────────────────────────────────────────────
+            // ISHA Plugins Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenPluginStore)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(ChatGptCard)
+                        .border(1.dp, ChatGptBorder, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Extension,
+                        contentDescription = "ISHA Plugins",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ISHA Plugins",
+                        style = AuraTypography.titleMedium.copy(
+                            color = ChatGptTextPrimary,
+                            fontSize = 14.sp
+                        )
+                    )
+                    Text(
+                        text = "App connectors & automation",
+                        style = AuraTypography.bodyMedium.copy(
+                            color = ChatGptTextMuted,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                    contentDescription = null,
+                    tint = ChatGptTextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
             // Gemini API Key Row
             Row(
                 modifier = Modifier

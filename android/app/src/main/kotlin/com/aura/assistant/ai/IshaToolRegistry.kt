@@ -1684,6 +1684,48 @@ object IshaToolRegistry {
             )
         ))
 
+        // 94. Universal App Controller (Discover Installed Apps, Inspect & Operate Unfamiliar UIs)
+        toolsArray.add(createFunction(
+            name = "universal_app_control",
+            desc = "Universal App Controller to open any installed Android app, inspect clickable buttons and editable fields, tap UI elements, fill inputs, scroll, dismiss popups, verify screen transitions, and learn workflows for unfamiliar apps.",
+            params = mapOf(
+                "app_name" to "string",
+                "goal" to "string",
+                "action" to "string",
+                "target_label" to "string",
+                "input_text" to "string",
+                "scroll_if_needed" to "boolean"
+            ),
+            required = listOf("goal"),
+            paramDescriptions = mapOf(
+                "app_name" to "Optional target app name or package name to open first (e.g. 'Splitwise', 'IRCTC', 'Canva')",
+                "goal" to "Clear description of what UI action to achieve",
+                "action" to "One of 'auto', 'inspect', 'tap', 'type', 'scroll', 'scroll_up'",
+                "target_label" to "Exact or partial visible button/field label to match",
+                "input_text" to "Text to type when filling an input field",
+                "scroll_if_needed" to "Whether to scroll to locate hidden controls (default true)"
+            )
+        ))
+
+        // 95. Discover Installed Launcher Apps
+        toolsArray.add(createFunction(
+            name = "discover_installed_apps",
+            desc = "Discover installed applications on the user's phone by optional search filter, returning app names and package identifiers before operating an app.",
+            params = mapOf("query" to "string"),
+            required = emptyList(),
+            paramDescriptions = mapOf(
+                "query" to "Optional app name keyword to filter installed apps (empty returns top installed apps)"
+            )
+        ))
+
+        // 96. List Learned Universal App Workflows
+        toolsArray.add(createFunction(
+            name = "list_app_workflows",
+            desc = "List saved Universal App Controller UI workflows remembered from prior verified executions.",
+            params = emptyMap(),
+            required = emptyList()
+        ))
+
         return toolsArray
     }
 
@@ -5383,6 +5425,11 @@ object IshaToolRegistry {
                     executeCrossAppWorkflow(context, args, result)
                 }
 
+                // 87b. Universal App Controller & Installed App Discovery
+                "universal_app_control", "discover_installed_apps", "list_app_workflows" -> {
+                    executeUniversalControllerTool(context, name, args, result)
+                }
+
                 // 88. Organize Media Gallery & Local / Cross-Device Automation
                 "organize_gallery" -> {
                     executeOrganizeGalleryTool(context, args, result)
@@ -8846,8 +8893,78 @@ object IshaToolRegistry {
             "${saved.channel.name} message scheduled for ${saved.resolvedName} at $formatted: \"${saved.messageText}\".$blockerNote ${preflight.lockscreenCaveat}"
         )
     }
+
+    private suspend fun executeUniversalControllerTool(
+        context: Context,
+        toolName: String,
+        args: JsonObject,
+        result: JsonObject
+    ) {
+        when (toolName) {
+            "discover_installed_apps" -> {
+                val query = args.get("query")?.asString.orEmpty()
+                val apps = com.aura.assistant.plugins.UniversalAppController.discoverInstalledApps(context, query)
+                val arr = JsonArray()
+                apps.take(25).forEach { app ->
+                    arr.add(JsonObject().apply {
+                        addProperty("app_name", app.appName)
+                        addProperty("package_name", app.packageName)
+                        addProperty("system", app.isSystemApp)
+                    })
+                }
+                result.addProperty("status", "success")
+                result.addProperty("count", apps.size)
+                result.add("apps", arr)
+                val summary = if (apps.isEmpty()) {
+                    if (query.isBlank()) "Koi launchable app detect nahi hua." else "'$query' jaisa koi app install nahi mila."
+                } else {
+                    val sample = apps.take(10).joinToString(", ") { it.appName }
+                    "${apps.size} apps mile${if (query.isNotBlank()) " ('$query')" else ""}: $sample"
+                }
+                result.addProperty("message", summary)
+            }
+            "list_app_workflows" -> {
+                val workflows = com.aura.assistant.plugins.IshaPluginManager.getSavedWorkflows(context)
+                val arr = JsonArray()
+                workflows.take(15).forEach { wf ->
+                    arr.add(JsonObject().apply {
+                        addProperty("app_name", wf.appName)
+                        addProperty("package_name", wf.packageName)
+                        addProperty("goal", wf.goalPattern)
+                        addProperty("target_label", wf.targetLabel)
+                        addProperty("success_count", wf.successCount)
+                    })
+                }
+                result.addProperty("status", "success")
+                result.addProperty("count", workflows.size)
+                result.add("workflows", arr)
+                result.addProperty(
+                    "message",
+                    if (workflows.isEmpty()) "Abhi tak koi Universal App Controller workflow saved nahi hai."
+                    else "${workflows.size} saved workflows: " + workflows.take(5).joinToString("; ") { "${it.appName}: ${it.goalPattern}" }
+                )
+            }
+            else -> {
+                val appName = args.get("app_name")?.asString.orEmpty()
+                val goal = args.get("goal")?.asString ?: args.get("goal_description")?.asString ?: "operate screen"
+                val action = args.get("action")?.asString ?: "auto"
+                val targetLabel = args.get("target_label")?.asString.orEmpty()
+                val inputText = args.get("input_text")?.asString.orEmpty()
+                val scrollIfNeeded = args.get("scroll_if_needed")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+                val res = com.aura.assistant.plugins.UniversalAppController.executeGoal(
+                    context = context,
+                    appName = appName,
+                    goal = goal,
+                    actionType = action,
+                    targetLabel = targetLabel,
+                    inputText = inputText,
+                    scrollIfNeeded = scrollIfNeeded
+                )
+                res.entrySet().forEach { (k, v) -> result.add(k, v) }
+            }
+        }
+    }
 }
 
 /** Backward compatibility alias for JarvisToolRegistry */
 val JarvisToolRegistry = IshaToolRegistry
-
