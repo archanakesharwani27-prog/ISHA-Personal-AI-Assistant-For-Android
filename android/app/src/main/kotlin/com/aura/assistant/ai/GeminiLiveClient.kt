@@ -382,10 +382,15 @@ class GeminiLiveClient(private val context: Context) {
     private fun initAudioTrack() {
         try {
             audioTrack?.release()
+            val usage = if (com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()) {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION
+            } else {
+                AudioAttributes.USAGE_MEDIA
+            }
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setUsage(usage)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .setFlags(AudioAttributes.FLAG_LOW_LATENCY)
                         .build()
@@ -402,6 +407,7 @@ class GeminiLiveClient(private val context: Context) {
                 .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                 .build()
 
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredOutput(audioTrack)
             audioTrack?.play()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize native AudioTrack", e)
@@ -533,6 +539,13 @@ class GeminiLiveClient(private val context: Context) {
             hasUserSpokenInSession = false
         }
         refreshActivityTimestamp()
+        val btRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(context)
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.setOnRouteChangedListener {
+            initAudioTrack()
+        }
+        if (btRouteActive) {
+            initAudioTrack()
+        }
         ensureAudioPlaybackReady()
         _liveState.value = AuraLiveState.CONNECTING
         AuraDiagnostics.updateLive { it.copy(sessionState = AuraLiveState.CONNECTING, lastError = null) }
@@ -714,11 +727,21 @@ class GeminiLiveClient(private val context: Context) {
             val bufferSize = maxOf(minBuf * 4, 16384)
             Log.i(TAG, "AudioRecord params: sampleRate=$sampleRate minBuf=$minBuf actualBuf=$bufferSize")
 
-            val audioSources = listOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, // Far-field speech recognition (Google Assistant tuning)
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.DEFAULT
-            )
+            val btCommRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()
+            val audioSources = if (btCommRouteActive) {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION, // Required for Bluetooth HFP SCO / LE Audio mic routing
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.DEFAULT
+                )
+            } else {
+                listOf(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION, // Far-field speech recognition (Google Assistant tuning)
+                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.DEFAULT
+                )
+            }
 
             // CRITICAL FIX: Retry loop — if another component (e.g. WakeWordService) held the
             // AudioRecord just before us, give the hardware up to 3 attempts with 200ms backoff.
@@ -728,8 +751,9 @@ class GeminiLiveClient(private val context: Context) {
                     try {
                         val r = AudioRecord(source, sampleRate, channelConfig, audioFormat, bufferSize)
                         if (r.state == AudioRecord.STATE_INITIALIZED) {
+                            com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredInput(r)
                             record = r
-                            Log.i(TAG, "AudioRecord initialized (attempt $attempt, source=$source, sessionId=${r.audioSessionId})")
+                            Log.i(TAG, "AudioRecord initialized (attempt $attempt, source=$source, btRoute=$btCommRouteActive, sessionId=${r.audioSessionId})")
                             break
                         } else {
                             Log.w(TAG, "AudioRecord STATE not initialized (attempt $attempt, source=$source, state=${r.state})")
@@ -1559,6 +1583,8 @@ class GeminiLiveClient(private val context: Context) {
             webSocket?.close(1000, "User disconnected")
             webSocket = null
             _amplitudeFlow.value = 0.0f
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.setOnRouteChangedListener(null)
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.releaseVoiceRoute(context)
         } catch (e: Exception) {
             Log.e(TAG, "Error disconnecting", e)
         }

@@ -178,7 +178,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -210,12 +210,73 @@
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.VOICE" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VOICE_COMMAND" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.VOICE" />
             </intent-filter>
         </activity>
+
+        <!-- ── Android Digital Assistant Service (Bluetooth / Power / Corner Assist) ── -->
+        <service
+            android:name=".assistant.IshaVoiceInteractionService"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="true">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".assistant.IshaVoiceInteractionSessionService"
+            android:permission="android.permission.BIND_VOICE_INTERACTION"
+            android:exported="false" />
+
+        <service
+            android:name=".assistant.IshaRecognitionService"
+            android:label="@string/app_name"
+            android:exported="true">
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
+        <!-- ── Bluetooth Headset +BVRA / Voice Command Trigger Receiver ─────── -->
+        <receiver
+            android:name=".audio.IshaBluetoothTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.headset.action.VENDOR_SPECIFIC_HEADSET_EVENT" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.0" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.2" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.10" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.13" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.15" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.29" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.38" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.76" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.85" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.87" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.93" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.117" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.224" />
+                <category android:name="android.bluetooth.headset.intent.category.companyid.301" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
+                <action android:name="android.media.ACTION_SCO_AUDIO_STATE_UPDATED" />
+            </intent-filter>
+        </receiver>
 
         <!-- ── Wake Word Service (Silent background listener) ───────────── -->
         <service

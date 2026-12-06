@@ -25,6 +25,7 @@ object IshaSettingsManager {
     private const val KEY_FLOATING_CALLER_HUD = "floating_caller_hud_enabled"
     private const val KEY_AUTO_DECLINE_SPAM = "auto_decline_spam_enabled"
     private const val KEY_COMMUNITY_CALLER_ID = "community_caller_id_enabled"
+    private const val KEY_BLUETOOTH_AUDIO_ROUTING = "bluetooth_audio_routing_enabled"
 
     private var prefs: SharedPreferences? = null
 
@@ -48,6 +49,7 @@ object IshaSettingsManager {
             val sound = p.getBoolean(KEY_SOUND_ENABLED, true)
             val msgSpeak = false
             val callAnnounce = p.getBoolean(KEY_CALL_ANNOUNCEMENT, true)
+            val btRouting = p.getBoolean(KEY_BLUETOOTH_AUDIO_ROUTING, true)
 
             _settingsState.value = IshaSettingsState(
                 isWakeWordEnabled = wake,
@@ -57,7 +59,8 @@ object IshaSettingsManager {
                 textSize = textSz,
                 isSoundEnabled = sound,
                 isMessageSpeakEnabled = false,
-                isCallAnnouncementEnabled = callAnnounce
+                isCallAnnouncementEnabled = callAnnounce,
+                isBluetoothAudioRoutingEnabled = btRouting
             )
         }
     }
@@ -139,6 +142,15 @@ object IshaSettingsManager {
 
     fun setCommunityCallerIdEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_COMMUNITY_CALLER_ID, enabled).apply()
+    }
+
+    fun isBluetoothAudioRoutingEnabled(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_BLUETOOTH_AUDIO_ROUTING, true)
+    }
+
+    fun setBluetoothAudioRoutingEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_BLUETOOTH_AUDIO_ROUTING, enabled).apply()
+        _settingsState.value = _settingsState.value.copy(isBluetoothAudioRoutingEnabled = enabled)
     }
 
     fun getSavedVoice(context: Context): String {

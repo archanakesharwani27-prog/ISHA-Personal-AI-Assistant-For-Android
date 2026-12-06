@@ -237,6 +237,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         initShakeSensor()
         IshaCallAnnouncerManager.init(this)
         IshaAuthManager.init(this)
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.init(this)
         com.aura.assistant.sync.IshaDeviceRegistry.init(this)
         com.aura.assistant.sync.IshaCrossDeviceBridge.init(this)
 
@@ -283,6 +284,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         return intent.getBooleanExtra("open_voice_mode", false) ||
             action == WakeWordService.ACTION_WAKE ||
             action == "com.aura.assistant.WAKE_ACTIVATE" ||
+            action == "com.isha.assistant.WAKE_ACTIVATE" ||
             action == Intent.ACTION_ASSIST ||
             action == "android.intent.action.VOICE_COMMAND" ||
             reason != null
@@ -352,7 +354,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
         val reason = intent.getStringExtra(WakeWordService.EXTRA_REASON)
-        if (action == "com.aura.assistant.WAKE_ACTIVATE" || action == WakeWordService.ACTION_WAKE || reason != null || intent.getBooleanExtra("open_voice_mode", false) || action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_COMMAND") {
+        if (action == "com.aura.assistant.WAKE_ACTIVATE" || action == "com.isha.assistant.WAKE_ACTIVATE" || action == WakeWordService.ACTION_WAKE || reason != null || intent.getBooleanExtra("open_voice_mode", false) || action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_COMMAND") {
             startVoiceModeDirectly()
         }
     }
@@ -549,6 +551,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         com.aura.assistant.sync.IshaDeviceRegistry.registerHeartbeat(this)
         com.aura.assistant.sync.IshaCrossDeviceBridge.startInboxListener(this)
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.refreshStatus(this)
     }
 
     override fun onUserLeaveHint() {

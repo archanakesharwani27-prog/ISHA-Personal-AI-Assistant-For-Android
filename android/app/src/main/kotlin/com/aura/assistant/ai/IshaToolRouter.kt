@@ -32,6 +32,7 @@ object IshaToolRouter {
         "set_brightness",
         "toggle_wifi",
         "toggle_bluetooth",
+        "manage_bluetooth_assistant",
         "toggle_hotspot",
         "toggle_dark_mode",
         "set_dnd",
@@ -208,6 +209,7 @@ object IshaToolRouter {
         "set_brightness",
         "toggle_wifi",
         "toggle_bluetooth",
+        "manage_bluetooth_assistant",
         "toggle_hotspot",
         "play_media",
         "play_youtube",
@@ -270,7 +272,7 @@ object IshaToolRouter {
     )
 
     private val HARDWARE_PATTERN = Pattern.compile(
-        "\\b(torch|flashlight|wifi|wi-fi|bluetooth|hotspot|dark mode|dnd|silent|vibrate|volume|brightness|lock|unlock|screen on|screen jalao|lock kholo|pin daalo|pin dalo|pattern daalo|pattern dalo|switch on|switch off|chalu|band kar|on kar|off kar|navigation mode|settings)\\b",
+        "\\b(torch|flashlight|wifi|wi-fi|bluetooth|earbud|earbuds|buds|earphone|earphones|airpods|headset|headphone|headphones|tws|neckband|default assistant|digital assistant|gemini|hotspot|dark mode|dnd|silent|vibrate|volume|brightness|lock|unlock|screen on|screen jalao|lock kholo|pin daalo|pin dalo|pattern daalo|pattern dalo|switch on|switch off|chalu|band kar|on kar|off kar|navigation mode|settings)\\b",
         Pattern.CASE_INSENSITIVE
     )
 

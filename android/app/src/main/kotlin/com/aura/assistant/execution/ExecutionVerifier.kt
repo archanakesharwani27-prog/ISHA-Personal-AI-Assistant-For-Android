@@ -136,6 +136,7 @@ object ExecutionVerifier {
                 "set_brightness" -> verifyBrightness(context, arguments)
                 "set_dnd" -> verifyDnd(context, arguments)
                 "toggle_bluetooth" -> verifyBluetooth(context, arguments)
+                "manage_bluetooth_assistant" -> verifyBluetoothAssistant(context, arguments, executionResult)
                 "manage_contacts" -> verifyContact(context, arguments)
                 "toggle_flashlight" -> verifyFlashlight(context, arguments, executionResult)
                 "toggle_wifi" -> verifyWifi(context, arguments)
@@ -585,6 +586,26 @@ object ExecutionVerifier {
             observedState = if (isEnabled) "Bluetooth is ON" else "Bluetooth is OFF",
             method = "BluetoothManager.adapter.isEnabled"
         )
+    }
+
+    private fun verifyBluetoothAssistant(context: Context, args: JsonObject, executionResult: JsonObject?): VerificationEvidence {
+        val status = executionResult?.get("status")?.asString ?: "error"
+        val action = (args.get("action")?.asString ?: "status").lowercase()
+        if (action == "set_default_assistant" || action == "default_assistant" || action == "open_bluetooth_settings") {
+            val isDefault = executionResult?.get("is_default_assistant")?.asBoolean == true
+            val settingsOpened = executionResult?.get("settings_opened")?.asBoolean == true
+            val fgPkg = runCatching {
+                IshaAccessibilityService.instance?.rootInActiveWindow?.packageName?.toString()?.lowercase()
+            }.getOrNull().orEmpty()
+            val verified = status == "success" && (isDefault || settingsOpened || fgPkg.contains("settings") || fgPkg.contains("role") || fgPkg.contains("permission"))
+            return VerificationEvidence(
+                verified = verified,
+                observedState = executionResult?.get("message")?.asString ?: "Assistant/Bluetooth settings triggered.",
+                method = "role_manager_or_settings_readback"
+            )
+        }
+        val msg = executionResult?.get("message")?.asString ?: "Bluetooth audio router checked."
+        return VerificationEvidence(verified = status == "success", observedState = msg, method = "bluetooth_audio_router_readback")
     }
 
     private fun verifyContact(context: Context, args: JsonObject): VerificationEvidence {

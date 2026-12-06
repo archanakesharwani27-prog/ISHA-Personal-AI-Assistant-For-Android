@@ -85,6 +85,7 @@ fun IshaMainScreen(
     val selectedLanguage by viewModel.selectedLanguage.collectAsState()
     val voiceLanguage by viewModel.voiceLanguage.collectAsState()
     val isSoundEnabled by viewModel.isSoundEnabled.collectAsState()
+    val bluetoothStatus by viewModel.bluetoothAudioStatus.collectAsState()
     val isApiKeyScreenVisible by viewModel.isApiKeyScreenVisible.collectAsState()
     val isPluginStoreVisible by viewModel.isPluginStoreVisible.collectAsState()
     val settingsState by viewModel.settingsState.collectAsState()
@@ -311,7 +312,9 @@ fun IshaMainScreen(
                     },
                     userName = "Ansh",
                     selectedLanguage = voiceLanguage,
-                    onSelectLanguage = { viewModel.setVoiceLanguage(it) }
+                    onSelectLanguage = { viewModel.setVoiceLanguage(it) },
+                    bluetoothStatus = bluetoothStatus,
+                    onToggleBluetoothRoute = { viewModel.toggleBluetoothSpeakerRoute() }
                 )
             }
 
@@ -362,6 +365,9 @@ fun IshaMainScreen(
                     onLanguageChange = { viewModel.setSelectedLanguage(it) },
                     onTextSizeChange = { viewModel.setTextSize(it) },
                     onSoundToggle = { viewModel.setSoundEnabled(it) },
+                    bluetoothStatus = bluetoothStatus,
+                    onBluetoothRoutingToggle = { viewModel.setBluetoothAudioRoutingEnabled(it) },
+                    onSetDefaultAssistant = { viewModel.openDefaultAssistantChooser() },
                     onClearAllChats = { viewModel.clearAllChats() },
                     onOpenDiagnostics = { isDiagnosticsVisible = true },
                     onOpenApiKeyEntry = { viewModel.showApiKeyScreen() },

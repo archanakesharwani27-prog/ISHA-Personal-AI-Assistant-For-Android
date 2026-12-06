@@ -186,6 +186,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     val selectedVoice = MutableStateFlow(com.aura.assistant.ui.components.IshaSettingsManager.getSavedVoice(application))
     val selectedLanguage = MutableStateFlow(com.aura.assistant.ui.components.IshaSettingsManager.getSavedLanguage(application))
     val isSoundEnabled = MutableStateFlow(com.aura.assistant.ui.components.IshaSettingsManager.settingsState.value.isSoundEnabled)
+    val bluetoothAudioStatus = com.aura.assistant.audio.IshaBluetoothAudioRouter.status
 
     init {
         prefs.edit().putBoolean("message_speak_enabled", false).apply()
@@ -197,6 +198,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         com.aura.assistant.sync.IshaDeviceRegistry.init(application)
         com.aura.assistant.sync.IshaCrossDeviceBridge.init(application)
         com.aura.assistant.sync.IshaCloudSyncBridge.init(application)
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.init(application)
         // initTts() disabled: User strictly requested no TTS speech
 
         liveClient.onLanguageChanged = { lang ->
@@ -1092,6 +1094,12 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         liveClient.setSessionHistory(ConversationContext.prepare(_activeSessionId.value, _chatMessages.value, "").voiceText())
 
         val app = getApplication<Application>()
+        runCatching { com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(app) }
+        runCatching {
+            com.aura.assistant.audio.IshaBluetoothMediaSession.setVoiceSessionActive(app, true) {
+                stopVoiceMode()
+            }
+        }
         try {
             val pauseIntent = Intent(app, WakeWordService::class.java).apply {
                 action = WakeWordService.ACTION_PAUSE
@@ -1113,12 +1121,32 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         IshaDynamicIsland.hide()
         com.aura.assistant.AuraDynamicIsland.hide()
         val app = getApplication<Application>()
+        runCatching { com.aura.assistant.audio.IshaBluetoothMediaSession.setVoiceSessionActive(app, false) }
+        runCatching { com.aura.assistant.audio.IshaBluetoothAudioRouter.releaseVoiceRoute(app) }
         try {
             val resumeIntent = Intent(app, WakeWordService::class.java).apply {
                 action = WakeWordService.ACTION_RESUME
             }
             app.startService(resumeIntent)
         } catch (_: Exception) {}
+    }
+
+    fun setBluetoothAudioRoutingEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        com.aura.assistant.ui.components.IshaSettingsManager.setBluetoothAudioRoutingEnabled(app, enabled)
+        if (!enabled) {
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.releaseVoiceRoute(app)
+        } else {
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.refreshStatus(app)
+        }
+    }
+
+    fun toggleBluetoothSpeakerRoute() {
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.toggleSpeakerOverride(getApplication())
+    }
+
+    fun openDefaultAssistantChooser() {
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.launchDefaultAssistantSettings(getApplication())
     }
 
     fun onMicButtonPressed() {

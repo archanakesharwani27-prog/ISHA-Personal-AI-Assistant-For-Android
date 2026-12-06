@@ -1445,6 +1445,17 @@ object IshaToolRegistry {
             )
         ))
 
+        // 74. Bluetooth Earbuds / Headset & Android Default Digital Assistant Control
+        toolsArray.add(createFunction(
+            name = "manage_bluetooth_assistant",
+            desc = "Check connected Bluetooth headset/earbuds audio & mic status, route ISHA voice/mic over connected Bluetooth device, or set ISHA as Android's Default Digital Assistant (like Google Gemini Assistant) so Bluetooth headset buttons & lockscreen trigger ISHA.",
+            params = mapOf("action" to "string"),
+            required = listOf("action"),
+            paramDescriptions = mapOf(
+                "action" to "One of 'status', 'set_default_assistant', 'route_audio', 'release_audio', or 'open_bluetooth_settings'"
+            )
+        ))
+
         // 74. Universal Autonomous Millisecond UI & Knowledge Engine
         toolsArray.add(createFunction(
             name = "autonomous_ui_action",
@@ -2422,6 +2433,9 @@ object IshaToolRegistry {
 
                 "social_share_to_app" ->
                     com.aura.assistant.plugins.IshaSocialAppAgent.executeSocialShareToApp(context, args, result)
+
+                "manage_bluetooth_assistant" ->
+                    com.aura.assistant.audio.IshaBluetoothAudioRouter.executeAssistantTool(context, args, result)
 
                 "autonomous_ui_action" -> {
                     val startTime = System.currentTimeMillis()
@@ -4270,32 +4284,38 @@ object IshaToolRegistry {
                 "open_system_settings" -> {
                     wakeAndUnlockIfNeeded(context)
                     val setting = args.get("setting_name")?.asString?.lowercase() ?: ""
-                    val intentAction = when {
-                        setting.contains("hotspot") || setting.contains("tether") -> "android.settings.TETHER_SETTINGS"
-                        setting.contains("data") || setting.contains("usage") -> Settings.ACTION_DATA_USAGE_SETTINGS
-                        setting.contains("wifi") || setting.contains("wi-fi") -> Settings.ACTION_WIFI_SETTINGS
-                        setting.contains("bluetooth") || setting.contains("bt") -> Settings.ACTION_BLUETOOTH_SETTINGS
-                        setting.contains("display") || setting.contains("screen") || setting.contains("refresh") -> Settings.ACTION_DISPLAY_SETTINGS
-                        setting.contains("sound") || setting.contains("volume") || setting.contains("audio") -> Settings.ACTION_SOUND_SETTINGS
-                        setting.contains("battery") -> Intent.ACTION_POWER_USAGE_SUMMARY
-                        setting.contains("app") -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS
-                        setting.contains("accessibility") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
-                        setting.contains("developer") -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
-                        setting.contains("storage") -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
-                        setting.contains("date") || setting.contains("time") -> Settings.ACTION_DATE_SETTINGS
-                        setting.contains("airplane") || setting.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
-                        setting.contains("location") || setting.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-                        setting.contains("nfc") -> Settings.ACTION_NFC_SETTINGS
-                        setting.contains("notification") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS else Settings.ACTION_SETTINGS
-                        setting.contains("security") || setting.contains("lock") -> Settings.ACTION_SECURITY_SETTINGS
-                        else -> Settings.ACTION_SETTINGS
+                    if (setting.contains("assistant") || setting.contains("voice input") || setting.contains("gemini")) {
+                        val opened = com.aura.assistant.audio.IshaBluetoothAudioRouter.launchDefaultAssistantSettings(context)
+                        result.addProperty("status", if (opened) "success" else "error")
+                        result.addProperty("message", if (opened) "Default Digital Assistant settings open kar di hai Boss — ISHA select kar dein! 🎧" else "Default Assistant setting open nahi ho paayi Boss.")
+                    } else {
+                        val intentAction = when {
+                            setting.contains("hotspot") || setting.contains("tether") -> "android.settings.TETHER_SETTINGS"
+                            setting.contains("data") || setting.contains("usage") -> Settings.ACTION_DATA_USAGE_SETTINGS
+                            setting.contains("wifi") || setting.contains("wi-fi") -> Settings.ACTION_WIFI_SETTINGS
+                            setting.contains("bluetooth") || setting.contains("bt") -> Settings.ACTION_BLUETOOTH_SETTINGS
+                            setting.contains("display") || setting.contains("screen") || setting.contains("refresh") -> Settings.ACTION_DISPLAY_SETTINGS
+                            setting.contains("sound") || setting.contains("volume") || setting.contains("audio") -> Settings.ACTION_SOUND_SETTINGS
+                            setting.contains("battery") -> Intent.ACTION_POWER_USAGE_SUMMARY
+                            setting.contains("app") -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS
+                            setting.contains("accessibility") -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+                            setting.contains("developer") -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                            setting.contains("storage") -> Settings.ACTION_INTERNAL_STORAGE_SETTINGS
+                            setting.contains("date") || setting.contains("time") -> Settings.ACTION_DATE_SETTINGS
+                            setting.contains("airplane") || setting.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+                            setting.contains("location") || setting.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+                            setting.contains("nfc") -> Settings.ACTION_NFC_SETTINGS
+                            setting.contains("notification") -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS else Settings.ACTION_SETTINGS
+                            setting.contains("security") || setting.contains("lock") -> Settings.ACTION_SECURITY_SETTINGS
+                            else -> Settings.ACTION_SETTINGS
+                        }
+                        val intent = Intent(intentAction).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        context.startActivity(intent)
+                        result.addProperty("status", "success")
+                        result.addProperty("message", "${setting.ifBlank { "System" }} settings open kar di hai Boss! ⚙️")
                     }
-                    val intent = Intent(intentAction).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    context.startActivity(intent)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "${setting.ifBlank { "System" }} settings open kar di hai Boss! ⚙️")
                 }
 
                 // 41. Calendar Event

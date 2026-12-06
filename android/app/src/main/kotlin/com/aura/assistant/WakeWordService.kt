@@ -191,6 +191,7 @@ class WakeWordService : Service(), SensorEventListener {
         createSilentNotificationChannel()
         initShakeSensor()
         registerScreenReceiver()
+        runCatching { com.aura.assistant.audio.IshaBluetoothAudioRouter.init(applicationContext) }
         try {
             com.aura.assistant.auth.IshaAuthManager.init(this)
             com.aura.assistant.sync.IshaDeviceRegistry.init(this)
@@ -585,6 +586,14 @@ class WakeWordService : Service(), SensorEventListener {
         pauseWakeEngine()
         MicOwnershipManager.releaseOwnership(MicOwner.WAKE_WORD)
 
+        // Route audio to connected Bluetooth headset/earbuds if present so chime & voice play in-ear
+        runCatching {
+            val btStatus = com.aura.assistant.audio.IshaBluetoothAudioRouter.refreshStatus(applicationContext)
+            if (btStatus.connected) {
+                com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(applicationContext)
+            }
+        }
+
         // 0. Immediate Haptic & Audio Chime Feedback so Boss knows ISHA is actively listening
         try {
             val vib = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
@@ -596,16 +605,7 @@ class WakeWordService : Service(), SensorEventListener {
             }
         } catch (_: Exception) {}
 
-        try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (audioManager?.ringerMode != AudioManager.RINGER_MODE_SILENT) {
-                val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                toneGen.startTone(ToneGenerator.TONE_PROP_PROMPT, 140)
-                handler.postDelayed({
-                    try { toneGen.release() } catch (_: Exception) {}
-                }, 300L)
-            }
-        } catch (_: Exception) {}
+        com.aura.assistant.audio.IshaBluetoothAudioRouter.playAssistantReadyCue(applicationContext)
 
         IshaDiagnostics.updateWake {
             it.copy(

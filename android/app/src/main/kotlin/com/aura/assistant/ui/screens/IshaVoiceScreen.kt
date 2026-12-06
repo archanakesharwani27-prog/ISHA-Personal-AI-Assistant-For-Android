@@ -76,6 +76,8 @@ fun IshaVoiceScreen(
     userName: String = "Ansh",
     selectedLanguage: String = "hinglish",
     onSelectLanguage: (String) -> Unit = {},
+    bluetoothStatus: com.aura.assistant.audio.BluetoothAudioStatus = com.aura.assistant.audio.BluetoothAudioStatus(),
+    onToggleBluetoothRoute: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -203,6 +205,42 @@ fun IshaVoiceScreen(
                     letterSpacing = 1.sp
                 )
             )
+
+            if (bluetoothStatus.connected) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    color = if (bluetoothStatus.routeActive && !bluetoothStatus.speakerOverride) {
+                        Color(0xFF0EA5E9).copy(alpha = 0.18f)
+                    } else {
+                        Color.White.copy(alpha = 0.08f)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (bluetoothStatus.routeActive && !bluetoothStatus.speakerOverride) {
+                            Color(0xFF38BDF8).copy(alpha = 0.55f)
+                        } else {
+                            Color.White.copy(alpha = 0.18f)
+                        }
+                    ),
+                    modifier = Modifier.clickable {
+                        onToggleBluetoothRoute()
+                        feedbackMessage = if (bluetoothStatus.speakerOverride) "Switched audio to Bluetooth" else "Switched audio to Phone Speaker"
+                    }
+                ) {
+                    Text(
+                        text = if (bluetoothStatus.speakerOverride) {
+                            "🔊 Phone Speaker • Tap for ${bluetoothStatus.deviceName.ifBlank { "Bluetooth" }}"
+                        } else {
+                            "🎧 ${bluetoothStatus.routeLabel}"
+                        },
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
 
 
         }

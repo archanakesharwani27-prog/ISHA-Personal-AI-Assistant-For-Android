@@ -67,7 +67,8 @@ data class IshaSettingsState(
     val textSize: String = "Default",
     val isSoundEnabled: Boolean = true,
     val isMessageSpeakEnabled: Boolean = false,
-    val isCallAnnouncementEnabled: Boolean = true
+    val isCallAnnouncementEnabled: Boolean = true,
+    val isBluetoothAudioRoutingEnabled: Boolean = true
 )
 
 typealias AuraSettingsState = IshaSettingsState
@@ -99,6 +100,9 @@ fun IshaSettingsSheet(
     onLanguageChange: (String) -> Unit = {},
     onTextSizeChange: (String) -> Unit = {},
     onSoundToggle: (Boolean) -> Unit = {},
+    bluetoothStatus: com.aura.assistant.audio.BluetoothAudioStatus = com.aura.assistant.audio.BluetoothAudioStatus(),
+    onBluetoothRoutingToggle: (Boolean) -> Unit = {},
+    onSetDefaultAssistant: (() -> Unit)? = null,
     onClearAllChats: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onOpenApiKeyEntry: () -> Unit = {},
@@ -264,6 +268,9 @@ fun IshaSettingsSheet(
                         isShakeEnabled = isShakeEnabled,
                         isSoundEnabled = isSoundEnabled,
                         isCallAnnouncementEnabled = isCallAnnouncementEnabled,
+                        bluetoothStatus = bluetoothStatus,
+                        onBluetoothRoutingToggle = onBluetoothRoutingToggle,
+                        onSetDefaultAssistant = onSetDefaultAssistant,
                         themePrimary = themePrimary,
                         onVoiceChange = onVoiceChange,
                         onWakeWordToggle = onWakeWordToggle,
@@ -1220,6 +1227,9 @@ private fun VoiceActivationSubPage(
     isShakeEnabled: Boolean,
     isSoundEnabled: Boolean,
     isCallAnnouncementEnabled: Boolean,
+    bluetoothStatus: com.aura.assistant.audio.BluetoothAudioStatus,
+    onBluetoothRoutingToggle: (Boolean) -> Unit,
+    onSetDefaultAssistant: (() -> Unit)?,
     themePrimary: Color,
     onVoiceChange: (String) -> Unit,
     onWakeWordToggle: (Boolean) -> Unit,
@@ -1228,6 +1238,7 @@ private fun VoiceActivationSubPage(
     onCallAnnouncementToggle: (Boolean) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scrollState = rememberScrollState()
 
     Column(
@@ -1334,6 +1345,80 @@ private fun VoiceActivationSubPage(
             checked = isCallAnnouncementEnabled,
             onCheckedChange = onCallAnnouncementToggle
         )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Bluetooth Earbuds & Default Digital Assistant Card
+        SettingsToggleRow(
+            icon = Icons.Default.BluetoothAudio,
+            iconTint = Color(0xFF38BDF8),
+            title = "Bluetooth Mic & Earbuds Routing",
+            subtitle = if (bluetoothStatus.connected) {
+                "Connected: ${bluetoothStatus.routeLabel}"
+            } else {
+                "Auto-route voice & mic when Bluetooth headset connects"
+            },
+            checked = bluetoothStatus.bluetoothRoutingEnabled,
+            onCheckedChange = onBluetoothRoutingToggle
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Surface(
+            color = ChatGptCard,
+            shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                if (bluetoothStatus.isDefaultAssistant) ChatGptAccentGreen.copy(alpha = 0.45f) else ChatGptBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    onSetDefaultAssistant?.invoke()
+                        ?: com.aura.assistant.audio.IshaBluetoothAudioRouter.launchDefaultAssistantSettings(context)
+                }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Assistant,
+                    contentDescription = null,
+                    tint = if (bluetoothStatus.isDefaultAssistant) ChatGptAccentGreen else themePrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (bluetoothStatus.isDefaultAssistant) {
+                            "Default Digital Assistant: ISHA Active ✓"
+                        } else {
+                            "Set ISHA as Default Digital Assistant"
+                        },
+                        style = AuraTypography.titleMedium.copy(
+                            color = ChatGptTextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                    Text(
+                        text = if (bluetoothStatus.isDefaultAssistant) {
+                            "Bluetooth earbuds/headset button ya side key se seedha ISHA khulegi"
+                        } else {
+                            "Google/Gemini ki jagah ISHA select karein taaki Bluetooth headset se direct access ho"
+                        },
+                        style = AuraTypography.bodySmall.copy(color = ChatGptTextMuted, fontSize = 11.sp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                    contentDescription = null,
+                    tint = ChatGptTextMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 
@@ -1849,9 +1934,9 @@ private fun PermissionsSubPage(
                 PermissionInfoRow(
                     icon = Icons.Default.Assistant,
                     label = "Default Digital Assistant",
-                    status = if (isDefaultAssistant) "ISHA Active" else "Optional",
-                    statusColor = if (isDefaultAssistant) ChatGptAccentGreen else ChatGptTextMuted,
-                    onClick = { openSettings(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+                    status = if (isDefaultAssistant) "ISHA Active" else "Set ISHA",
+                    statusColor = if (isDefaultAssistant) ChatGptAccentGreen else AuraAmberGold,
+                    onClick = { com.aura.assistant.audio.IshaBluetoothAudioRouter.launchDefaultAssistantSettings(context) }
                 )
             }
         }

@@ -119,6 +119,7 @@ object IshaPluginRegistry {
                 "set_brightness",
                 "toggle_wifi",
                 "toggle_bluetooth",
+                "manage_bluetooth_assistant",
                 "toggle_hotspot",
                 "toggle_dark_mode",
                 "set_dnd",

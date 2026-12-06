@@ -361,7 +361,10 @@ object OfflineReflexEngine {
         }
 
         // 6. Bluetooth Toggle
-        if (clean.contains("bluetooth")) {
+        val isBtAssistantOrStatusQuery = Regex(
+            """\b(assistant|gemini|earbud|earbuds|headset|headphone|headphones|tws|neckband|airpods|buds|earphone|earphones|status|connected|connect|check|batao|routing|route|audio|mic|speaker|settings?|kholo|default)\b"""
+        ).containsMatchIn(clean)
+        if (clean.contains("bluetooth") && !isBtAssistantOrStatusQuery) {
             val isOff = clean.contains("band") || clean.contains("off") || clean.contains("disconnect")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
             val result = if (execute) ExecutionEngine.executeTool(context, "toggle_bluetooth", args) else JsonObject().apply { addProperty("status", "success") }

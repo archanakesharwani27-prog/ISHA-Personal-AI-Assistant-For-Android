@@ -85,7 +85,8 @@ class OpenRouterClient(
             "instagram_send_dm",
             "send_whatsapp",
             "send_email",
-            "navigate_maps"
+            "navigate_maps",
+            "manage_bluetooth_assistant"
         )
 
         /**

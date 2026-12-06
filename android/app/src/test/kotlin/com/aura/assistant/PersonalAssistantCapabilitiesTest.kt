@@ -870,4 +870,70 @@ class PersonalAssistantCapabilitiesTest {
             )
         )
     }
+
+    @Test
+    fun bluetoothHeadsetRouterTriggerParserAndDigitalAssistantContractsAreVerified() {
+        val dummyContext = ContextWrapper(null)
+
+        // 1. Communication device priority prefers LE Audio / Bluetooth SCO / Wired over A2DP/Speaker
+        assertEquals(
+            26,
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.pickBestCommunicationType(listOf(2, 8, 7, 26))
+        )
+        assertEquals(
+            7,
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.pickBestCommunicationType(listOf(2, 8, 7))
+        )
+        assertNull(
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.pickBestCommunicationType(listOf(2, 8))
+        )
+        assertEquals(
+            8,
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.pickPreferredAudioOutputType(listOf(2, 8))
+        )
+        assertTrue(com.aura.assistant.audio.IshaBluetoothAudioRouter.isBluetoothAudioType(26))
+        assertTrue(com.aura.assistant.audio.IshaBluetoothAudioRouter.isBluetoothAudioType(7))
+        assertTrue(com.aura.assistant.audio.IshaBluetoothAudioRouter.isBluetoothAudioType(8))
+
+        // 2. Route label formatting for Voice Screen & Settings
+        val activeLabel = com.aura.assistant.audio.IshaBluetoothAudioRouter.formatRouteLabel(
+            connected = true,
+            deviceName = "Boat Airdopes",
+            routeType = 7,
+            routeActive = true,
+            speakerOverride = false
+        )
+        assertTrue(activeLabel.contains("Boat Airdopes") && activeLabel.contains("Active"))
+
+        // 3. Bluetooth HFP +BVRA voice button parsing
+        assertEquals(
+            true,
+            com.aura.assistant.audio.IshaBluetoothTriggerReceiver.parseBvraActivation("+BVRA", arrayOf(1))
+        )
+        assertEquals(
+            false,
+            com.aura.assistant.audio.IshaBluetoothTriggerReceiver.parseBvraActivation("+BVRA", arrayOf(0))
+        )
+        assertNull(
+            com.aura.assistant.audio.IshaBluetoothTriggerReceiver.parseBvraActivation("+XEVENT", arrayOf(1))
+        )
+
+        // 4. Router & Verifier cover Bluetooth headset / Default Digital Assistant commands
+        val btTools = IshaToolRouter.resolveToolNamesForPrompt("ISHA ko bluetooth earbuds se default assistant set karo")
+        assertTrue("manage_bluetooth_assistant" in btTools)
+        assertTrue(IshaToolRouter.isToolSupportedInLiveVoice("manage_bluetooth_assistant"))
+
+        val btVerified = ExecutionVerifier.verify(
+            dummyContext,
+            "manage_bluetooth_assistant",
+            JsonObject().apply { addProperty("action", "set_default_assistant") },
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("is_default_assistant", true)
+                addProperty("message", "ISHA active as Digital Assistant")
+            }
+        )
+        assertTrue(btVerified.verified)
+        assertEquals("role_manager_or_settings_readback", btVerified.method)
+    }
 }

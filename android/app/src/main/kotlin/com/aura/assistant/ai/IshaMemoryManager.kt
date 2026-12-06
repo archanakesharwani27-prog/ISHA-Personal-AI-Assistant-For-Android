@@ -929,7 +929,7 @@ COMMUNICATION & SOCIAL: make_call, send_sms, send_whatsapp, type_message, chat_o
   send_email, accept_call, decline_call, identify_caller, read_recent_sms, query_contact, manage_contacts,
   get_recent_calls, get_contacts_list, autonomous_ui_action
 HARDWARE CONTROLS: toggle_flashlight, set_volume, set_brightness, toggle_wifi,
-  toggle_bluetooth, toggle_hotspot, set_dnd, toggle_dark_mode,
+  toggle_bluetooth, manage_bluetooth_assistant (earbuds/headset audio route & Default Digital Assistant like Google Gemini), toggle_hotspot, set_dnd, toggle_dark_mode,
   press_system_key, set_navigation_mode, open_system_settings
 STATUS & DIAGNOSTICS: get_battery_status, get_wifi_networks, get_device_connectivity_and_usage,
   check_device_health (comprehensive device status: RAM, storage, battery temp/level, uptime),
