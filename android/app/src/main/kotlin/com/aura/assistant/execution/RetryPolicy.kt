@@ -40,10 +40,11 @@ data class RetryPolicy(
         fun getToolTimeout(toolName: String): Long {
             if (toolName.startsWith("mcp_")) return 20_000L
             return when (toolName) {
+                "edit_video" -> 95_000L
                 "analyze_screen_vision" -> 35_000L
                 "chat_on_whatsapp", "send_whatsapp", "send_whatsapp_media" -> 15_000L
                 "install_store_app", "autonomous_ui_action", "cross_app_workflow", "universal_app_control", "sync_mcp_server" -> 20_000L
-                "discover_installed_apps", "list_app_workflows", "list_mcp_servers" -> 10_000L
+                "discover_installed_apps", "list_app_workflows", "list_mcp_servers", "list_device_videos" -> 10_000L
                 "web_search", "search_internet", "get_weather", "get_latest_news", "identify_caller" -> 12_000L
                 "take_screenshot", "screen_tap", "find_and_tap" -> 5_000L
                 "toggle_flashlight", "set_volume", "set_brightness", "get_battery_status" -> 1_500L

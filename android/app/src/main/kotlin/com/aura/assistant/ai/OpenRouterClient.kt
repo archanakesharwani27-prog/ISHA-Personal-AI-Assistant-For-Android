@@ -201,6 +201,75 @@ class OpenRouterClient(
         throw (lastError ?: IllegalStateException("Fast LLM providers currently in cooldown"))
     }
 
+    internal data class TurnToolRecord(
+        val toolName: String,
+        val status: String,
+        val summary: String,
+        val payloadJson: String
+    )
+
+    internal class TurnToolState {
+        val executedBySig = linkedMapOf<String, JsonObject>()
+        val records = mutableListOf<TurnToolRecord>()
+        var sideEffectExecuted: Boolean = false
+
+        fun record(toolName: String, args: JsonObject, result: JsonObject) {
+            val sig = "$toolName|${canonicalArgs(args)}"
+            executedBySig[sig] = result
+            val status = result.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase() ?: "success"
+            val summary = result.get("message")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val compactPayload = result.deepCopy().apply { remove("_task_guidance") }.toString().take(900)
+            records.add(TurnToolRecord(toolName, status, summary, compactPayload))
+            if (status == "success" && isSideEffectTool(toolName)) {
+                sideEffectExecuted = true
+            }
+        }
+
+        fun lookup(toolName: String, args: JsonObject): JsonObject? {
+            return executedBySig["$toolName|${canonicalArgs(args)}"]
+        }
+
+        fun joinedSummary(): String? {
+            val parts = records.mapNotNull { r ->
+                r.summary.takeIf { it.isNotBlank() }
+            }.distinct()
+            return parts.takeIf { it.isNotEmpty() }?.joinToString("\n")
+        }
+
+        fun buildGroundingNote(): String {
+            val lines = records.mapNotNull { r ->
+                val detail = r.payloadJson.ifBlank { r.summary.ifBlank { r.status } }
+                "- ${r.toolName} (${r.status}): $detail"
+            }.distinct()
+            return buildString {
+                append("[Verified tool results ALREADY executed in this turn — use ONLY these exact facts; do NOT fabricate names, numbers, or timestamps]:\n")
+                append(lines.joinToString("\n"))
+            }
+        }
+
+        private fun canonicalArgs(args: JsonObject): String {
+            val sorted = JsonObject()
+            for (k in args.keySet().sorted()) {
+                sorted.add(k, args.get(k))
+            }
+            return sorted.toString()
+        }
+
+        private fun isSideEffectTool(toolName: String): Boolean {
+            return toolName.startsWith("send_") || toolName.startsWith("schedule_") ||
+                toolName.startsWith("create_") || toolName.startsWith("delete_") ||
+                toolName.startsWith("toggle_") || toolName.startsWith("set_") ||
+                toolName.startsWith("play_") || toolName.startsWith("write_") ||
+                toolName.startsWith("remember_") || toolName.startsWith("forget_") ||
+                toolName.startsWith("screen_") || toolName.startsWith("mcp_") ||
+                toolName in setOf(
+                    "make_call", "accept_call", "decline_call", "edit_video",
+                    "universal_app_control", "find_and_tap", "autonomous_ui_action",
+                    "cross_app_workflow", "open_system_settings", "open_app"
+                )
+        }
+    }
+
     /**
      * Executes fast chat with OpenAI-compatible tool calling support using Groq or OpenRouter.
      */
@@ -219,6 +288,7 @@ class OpenRouterClient(
         var lastError: Exception? = null
         var anyKeyConfigured = false
         val now = System.currentTimeMillis()
+        val turnState = TurnToolState()
 
         val groqKey = Secrets.getActiveGroqKey(context)
         if (groqKey.isNotBlank()) {
@@ -236,6 +306,7 @@ class OpenRouterClient(
                         prompt = prompt,
                         tools = tools,
                         callback = callback,
+                        turnState = turnState,
                         onExecuteTool = onExecuteTool
                     )
                 } catch (e: Exception) {
@@ -262,6 +333,7 @@ class OpenRouterClient(
                         prompt = prompt,
                         tools = tools,
                         callback = callback,
+                        turnState = turnState,
                         onExecuteTool = onExecuteTool
                     )
                 } catch (e: Exception) {
@@ -288,6 +360,7 @@ class OpenRouterClient(
                         prompt = prompt,
                         tools = tools,
                         callback = callback,
+                        turnState = turnState,
                         onExecuteTool = onExecuteTool
                     )
                 } catch (e: Exception) {
@@ -296,6 +369,13 @@ class OpenRouterClient(
                     Log.w(TAG, "NVIDIA NIM tools attempt failed (${e.message})...")
                 }
             }
+        }
+
+        turnState.joinedSummary()?.takeIf { turnState.records.any { r -> r.status == "success" } }?.let { summary ->
+            Log.w(TAG, "All fast tool providers failed after partial tool execution; returning verified summary directly.")
+            callback.onToken(summary)
+            callback.onComplete(summary)
+            return@withContext summary
         }
 
         if (!anyKeyConfigured) {
@@ -371,7 +451,7 @@ class OpenRouterClient(
         return messagesArray
     }
 
-    private suspend fun executeChatWithTools(
+    internal suspend fun executeChatWithTools(
         url: String,
         apiKey: String,
         models: List<String>,
@@ -381,25 +461,34 @@ class OpenRouterClient(
         prompt: String,
         tools: JsonArray,
         callback: ChatStreamCallback,
+        turnState: TurnToolState = TurnToolState(),
+        stepRunner: suspend (List<LocalStep>, suspend (LocalStep) -> JsonObject) -> List<Pair<LocalStep, JsonObject>> = { steps, exec ->
+            com.aura.assistant.autonomy.LocalTasks.run(context, steps, exec)
+        },
         onExecuteTool: suspend (name: String, args: JsonObject) -> JsonObject
     ): String = withContext(Dispatchers.IO) {
         val messagesArray = buildMessagesArray(systemPrompt, history, prompt)
+        val isMultiStepPrompt = prompt.contains(
+            Regex("\\b(aur|then|uske baad|phir|fir|also|and|bhejo|send|share|kar ke|karke|krke)\\b", RegexOption.IGNORE_CASE)
+        ) || prompt.contains(",")
 
         var lastException: Exception? = null
 
         for (model in models) {
             if ("$url|$model" in unavailableModels) continue
-            var sideEffectExecuted = false
-            var lastToolSummary: String? = null
             try {
                 Log.i(TAG, "Requesting tool completion from model: $model at $url...")
                 val activeMessages = messagesArray.deepCopy()
+                val seededPriorTools = turnState.records.isNotEmpty()
+                if (seededPriorTools) {
+                    activeMessages.add(JsonObject().apply {
+                        addProperty("role", "system")
+                        addProperty("content", turnState.buildGroundingNote())
+                    })
+                }
                 var step = 0
                 val maxToolSteps = 3
                 var executedToolCount = 0
-                val isMultiStepPrompt = prompt.contains(
-                    Regex("\\b(aur|then|uske baad|phir|fir|also|and|bhejo|send|share|kar ke|karke|krke)\\b", RegexOption.IGNORE_CASE)
-                ) || prompt.contains(",")
 
                 while (step < maxToolSteps) {
                     step++
@@ -457,26 +546,18 @@ class OpenRouterClient(
                                 JsonParser.parseString(fn.get("arguments")?.asString ?: "{}").asJsonObject,
                                 call.get("id").asString)
                         }
-                        val results = com.aura.assistant.autonomy.LocalTasks.run(context, steps) { command ->
+                        val results = stepRunner(steps) { command ->
                             executedToolCount++
-                            onExecuteTool(command.name, command.arguments)
+                            turnState.lookup(command.name, command.arguments) ?: onExecuteTool(command.name, command.arguments).also { res ->
+                                turnState.record(command.name, command.arguments, res)
+                            }
                         }
                         for ((command, toolResult) in results) {
                             val toolName = command.name
                             val callId = command.id
-                            val st = toolResult.get("status")?.takeIf { it.isJsonPrimitive }?.asString?.lowercase()
-                            if (st == "success" && (
-                                    toolName.startsWith("send_") || toolName.startsWith("schedule_") ||
-                                    toolName.startsWith("create_") || toolName.startsWith("delete_") ||
-                                    toolName in setOf("make_call", "write_local_file", "remember_fact", "forget_fact")
-                                )) {
-                                sideEffectExecuted = true
-                            }
                             if (toolName in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "get_screen_context", "read_notifications")) {
                                 needsFollowUpStep = true
                             }
-                            toolResult.get("message")?.takeIf { it.isJsonPrimitive }?.asString
-                                ?.takeIf { it.isNotBlank() }?.let { lastToolSummary = it }
 
                             val toolRespMsg = JsonObject().apply {
                                 addProperty("role", "tool")
@@ -517,7 +598,7 @@ class OpenRouterClient(
                                 callback = callback
                             )
                         } catch (streamErr: Exception) {
-                            val fallbackText = lastToolSummary
+                            val fallbackText = turnState.joinedSummary()
                             if (!fallbackText.isNullOrBlank()) {
                                 Log.w(TAG, "Final stream failed after tool execution (${streamErr.message}), returning verified tool summary directly.")
                                 callback.onToken(fallbackText)
@@ -533,8 +614,20 @@ class OpenRouterClient(
                             message.get("content").asString
                         } else ""
                         if (content.isNotBlank()) {
-                            if (executedToolCount == 0) {
-                                val lowerContent = content.lowercase()
+                            val lowerContent = content.lowercase()
+                            val hasPriorToolResults = turnState.records.any { it.status == "success" && it.summary.isNotBlank() }
+                            val contradictsSuccess = hasPriorToolResults && Regex(
+                                """\b(koi\s+bhi\s+.*\s+nahi\s+mil|no\s+video|not\s+found|nahi\s+mila|nahi\s+mili|empty|khali\s+hai|unable\s+to\s+find)\b""",
+                                RegexOption.IGNORE_CASE
+                            ).containsMatchIn(lowerContent)
+                            if (contradictsSuccess) {
+                                Log.w(TAG, "Model $model contradicted prior verified tool output ($content); returning verified summary.")
+                                val safeText = turnState.joinedSummary()!!
+                                callback.onToken(safeText)
+                                callback.onComplete(safeText)
+                                return@withContext safeText
+                            }
+                            if (executedToolCount == 0 && turnState.records.isEmpty()) {
                                 val lowerPrompt = prompt.lowercase()
                                 val isActionIntent = lowerPrompt.contains("bhej") || lowerPrompt.contains("send") || lowerPrompt.contains("share") ||
                                         lowerPrompt.contains("play") || lowerPrompt.contains("torch") || lowerPrompt.contains("type") ||
@@ -552,9 +645,12 @@ class OpenRouterClient(
                                     Log.w(TAG, "Fast LLM hallucinated action without tool execution: $content")
                                     throw IllegalStateException("Fast LLM hallucinated action narrative without calling tool")
                                 }
+                            } else if (executedToolCount == 0 && seededPriorTools && isMultiStepPrompt && turnState.executedBySig.size < 2) {
+                                Log.w(TAG, "Fallback model $model skipped remaining tool call on compound prompt after partial prior execution; failing over.")
+                                throw IllegalStateException("Fallback model skipped remaining tool on compound prompt")
                             }
 
-                            Log.i(TAG, "Model $model returned direct text (${content.length} chars, toolsExecuted=$executedToolCount)")
+                            Log.i(TAG, "Model $model returned direct text (${content.length} chars, toolsExecuted=$executedToolCount, prior=${turnState.records.size})")
                             callback.onToken(content)
                             callback.onComplete(content)
                             return@withContext content
@@ -563,11 +659,12 @@ class OpenRouterClient(
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Model $model tool execution error: ${e.message}")
-                if (sideEffectExecuted && !lastToolSummary.isNullOrBlank()) {
-                    Log.w(TAG, "Side-effecting tool already succeeded before model/provider failure; returning verified summary directly without replaying tool.")
-                    callback.onToken(lastToolSummary!!)
-                    callback.onComplete(lastToolSummary!!)
-                    return@withContext lastToolSummary!!
+                val fallbackSummary = turnState.joinedSummary()
+                if (turnState.sideEffectExecuted && !isMultiStepPrompt && !fallbackSummary.isNullOrBlank()) {
+                    Log.w(TAG, "Side-effecting single-step tool already succeeded before model/provider failure; returning verified summary directly.")
+                    callback.onToken(fallbackSummary)
+                    callback.onComplete(fallbackSummary)
+                    return@withContext fallbackSummary
                 }
                 lastException = e
                 val code = extractHttpCode(e)

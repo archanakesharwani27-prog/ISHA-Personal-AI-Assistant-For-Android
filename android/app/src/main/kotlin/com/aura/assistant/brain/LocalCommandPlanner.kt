@@ -153,6 +153,9 @@ object LocalCommandPlanner {
         }
         openApp.matchEntire(part)?.let { m ->
             val app = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim()
+            val hasDeepClause = Regex("""\b(par|pe|mein|on|for|ke liye|navigation|navigate|route|rasta|direction|reels|story|dm|search)\b""")
+                .containsMatchIn(part)
+            if (hasDeepClause || app.split(Regex("\\s+")).size > 3) return null
             return LocalStep("open_app", JsonObject().apply { addProperty("app_name", app) })
         }
         return null

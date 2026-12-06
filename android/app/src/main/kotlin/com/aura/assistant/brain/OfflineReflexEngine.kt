@@ -89,9 +89,10 @@ object OfflineReflexEngine {
         // Canonical Guard: Never trigger offline reflex on complaints, questions, or problem descriptions
         if (IntentRouter.isComplaintOrProblem(clean)) return null
 
+        val headerClean = clean.substringBefore(":").substringBefore("\"").substringBefore("'").trim()
         val otherPhoneMentioned = Regex("""\b(?:phone [ab12]|dusre phone|dusra phone|other phone|second phone)\b""")
-            .containsMatchIn(clean) || com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices().any { device ->
-                device.deviceAlias.isNotBlank() && clean.contains(device.deviceAlias, true)
+            .containsMatchIn(headerClean) || com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices().any { device ->
+                device.deviceAlias.isNotBlank() && headerClean.contains(device.deviceAlias, true)
             }
         if (!otherPhoneMentioned) {
             LocalCommandPlanner.parse(clean)?.let { steps ->
@@ -120,8 +121,7 @@ object OfflineReflexEngine {
         val matches = otherDevs.filter { dev ->
             val devAlias = dev.deviceAlias.lowercase()
             val devModel = dev.model.lowercase()
-            val devMfr = dev.manufacturer.lowercase()
-            (devAlias.isNotBlank() && clean.contains(devAlias)) || (devModel.isNotBlank() && clean.contains(devModel))
+            (devAlias.isNotBlank() && headerClean.contains(devAlias)) || (devModel.isNotBlank() && headerClean.contains(devModel))
         }
 
         if (matches.size > 1) {
@@ -129,11 +129,19 @@ object OfflineReflexEngine {
         }
         val matchedDev = matches.singleOrNull()
 
-        val isGenericCross = clean.contains("dusre phone") || clean.contains("dusra phone") ||
-                            clean.contains("other phone") || clean.contains("second phone") ||
-                            clean.contains("phone a") || clean.contains("phone b") ||
-                            clean.contains("phone 1") || clean.contains("phone 2") ||
-                            clean.contains("lava") || clean.contains("samsung")
+        val explicitNamedDeviceTarget = Regex(
+            """\b(?:lava|samsung)\s+(?:par|pr|pe|mein|me|phone|device)\b|\b(?:on|via)\s+(?:the\s+|my\s+)?(?:lava|samsung)\s+(?:phone|device)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(headerClean)
+        val hasLocalPhoneRecipient = extractPhoneNumber(headerClean) != null &&
+            Regex("""\b(whatsapp|whatsap|sms|call|dial|message|msg|bhej|bhejo|send)\b""").containsMatchIn(headerClean)
+        val isGenericCross = !hasLocalPhoneRecipient && (
+            headerClean.contains("dusre phone") || headerClean.contains("dusra phone") ||
+            headerClean.contains("other phone") || headerClean.contains("second phone") ||
+            headerClean.contains("phone a") || headerClean.contains("phone b") ||
+            headerClean.contains("phone 1") || headerClean.contains("phone 2") ||
+            explicitNamedDeviceTarget
+        )
 
         val isCrossDevice = matchedDev != null || isGenericCross
         if (isCrossDevice) {
@@ -580,10 +588,14 @@ object OfflineReflexEngine {
         }
 
         // 11. Open Quick Apps (Camera, Settings, YouTube, WhatsApp, Chrome, Gallery)
-        val isOpenAppCmd = clean.startsWith("open ") || clean.startsWith("kholo ") || 
-                           clean.endsWith(" kholo") || clean.endsWith(" open karo") ||
-                           clean.endsWith(" open krdo") || clean.contains("open karo") ||
-                           clean.contains("open krdo") || clean.contains("khol do")
+        val hasNavOrDeepIntent = Regex("""\b(navigate|navigation|route|rasta|direction|directions|search|reels|story|dm|ke liye)\b""")
+            .containsMatchIn(clean)
+        val isOpenAppCmd = !hasNavOrDeepIntent && (
+            clean.startsWith("open ") || clean.startsWith("kholo ") ||
+            clean.endsWith(" kholo") || clean.endsWith(" open karo") ||
+            clean.endsWith(" open krdo") || clean.contains("open karo") ||
+            clean.contains("open krdo") || clean.contains("khol do")
+        )
         if (isOpenAppCmd) {
             val appMap = mapOf(
                 "camera" to "camera",
@@ -782,11 +794,15 @@ object OfflineReflexEngine {
 
         // 19. Contact Memory Reflex (Save & Update Phone Numbers with Versioning)
         val phoneNum = extractPhoneNumber(prompt)
-        val hasContactIntent = !isCallerIdQuery && (clean.contains("number") || clean.contains("no") || clean.contains("phone") || clean.contains("mobile") || clean.contains("contact")) &&
-                (clean.contains("save") || clean.contains("update") || clean.contains("yaad") || clean.contains("rakh") || clean.contains("store") || clean.contains("likh") || (clean.contains("ka hai") && !clean.contains("kiska")) || (clean.contains("ki hai") && !clean.contains("kiski")))
+        val isCommsMessagePrompt = Regex("""\b(whatsapp|whatsap|sms|message|msg|bhej|bhejo|send|schedule|shedule|call|dial|email|instagram)\b""")
+            .containsMatchIn(clean)
+        val isDescriptiveSavedStatement = clean.contains("saved hai") || clean.contains("save hai")
+        val hasContactIntent = !isCallerIdQuery && !isCommsMessagePrompt && !isDescriptiveSavedStatement &&
+            (clean.contains("number") || clean.contains("no") || clean.contains("phone") || clean.contains("mobile") || clean.contains("contact")) &&
+            (clean.contains("save") || clean.contains("update") || clean.contains("yaad") || clean.contains("rakh") || clean.contains("store") || clean.contains("likh") || (clean.contains("ka hai") && !clean.contains("kiska")) || (clean.contains("ki hai") && !clean.contains("kiski")))
         if (phoneNum != null && hasContactIntent) {
             val contactName = extractContactName(prompt, phoneNum)
-            if (contactName.isNotBlank() && contactName.length >= 2) {
+            if (contactName.isNotBlank() && contactName.length in 2..35 && contactName.split(" ").size <= 4) {
                 val updateResult = if (execute) {
                     IshaContactMemoryManager.rememberOrUpdateContact(context, contactName, phoneNum)
                 } else {
@@ -948,7 +964,7 @@ object OfflineReflexEngine {
     private fun extractContactName(text: String, phoneNumber: String): String {
         var clean = text.replace(phoneNumber, " ")
         clean = clean.replace(Regex("\\b(\\+91|91)\\b"), " ")
-        clean = clean.replace(Regex("\\b(isha|aura|mobile|number|phone|contact|ka|ki|ke|ko|se|hai|save|kar|lo|karo|apne|apni|memory|mein|me|ab|naya|new|purana|update|kijiye|rakhlo|rakho|yaad|bhai|bhaiya|person|wala|wali|as|to|is|the|please)\\b", RegexOption.IGNORE_CASE), " ")
+        clean = clean.replace(Regex("\\b(isha|aura|mobile|number|phone|contact|ka|ki|ke|ko|se|hai|mere|mera|naam|save|saved|kar|lo|karo|apne|apni|memory|mein|me|ab|naya|new|purana|update|kijiye|rakhlo|rakho|yaad|bhai|bhaiya|person|wala|wali|as|to|is|the|please)\\b", RegexOption.IGNORE_CASE), " ")
         clean = clean.replace(Regex("[^a-zA-Z\\s]"), " ")
         return clean.trim().replace(Regex("\\s+"), " ")
     }

@@ -263,11 +263,12 @@ object IshaToolRegistry {
         // 3. WhatsApp (via Accessibility automation)
         toolsArray.add(createFunction(
             name = "send_whatsapp",
-            desc = "Send a WhatsApp text message to a contact automatically. You MUST specify contact_name (e.g. 'Ansh', 'Mom') and message. If user said 'reply karo' or used a pronoun ('usse', 'unse'), pass the active chat contact name. NEVER call with empty arguments!",
-            params = mapOf("contact_name" to "string", "message" to "string"),
-            required = listOf("contact_name", "message"),
+            desc = "Send a WhatsApp text message to a contact OR phone number automatically. Pass contact_name (e.g. 'Ansh Ghar', 'Mom') and/or 10-digit phone_number (e.g. '9721829880') along with message. NEVER refuse just because the user only gave a 10-digit phone number! If user said 'reply karo' or used a pronoun ('usse', 'unse'), pass the active chat contact name.",
+            params = mapOf("contact_name" to "string", "phone_number" to "string", "message" to "string"),
+            required = listOf("message"),
             paramDescriptions = mapOf(
-                "contact_name" to "Name of the WhatsApp contact (e.g. 'Ansh', 'Mom').",
+                "contact_name" to "Optional contact name of the WhatsApp recipient (e.g. 'Ansh Ghar', 'Mom').",
+                "phone_number" to "Optional 10-digit or +91 phone number (e.g. '9721829880') when specified by user.",
                 "message" to "Text message content to send to the contact."
             )
         ))
@@ -1794,6 +1795,44 @@ object IshaToolRegistry {
             )
         ))
 
+        // 100. List Recent Device Videos (Video Studio)
+        toolsArray.add(createFunction(
+            name = "list_device_videos",
+            desc = "List recent videos in the phone's gallery/MediaStore with duration, size, and paths before trimming or editing.",
+            params = mapOf("query" to "string"),
+            required = emptyList(),
+            paramDescriptions = mapOf(
+                "query" to "Optional video filename keyword (leave blank for most recent videos)"
+            )
+        ))
+
+        // 101. Edit & Render Video On-Device (Video Studio via Media3)
+        toolsArray.add(createFunction(
+            name = "edit_video",
+            desc = "Edit an on-device video via ISHA Video Studio (Jetpack Media3): trim start/end time, mute original audio, mix background music, burn text caption overlay, adjust speed, and export MP4 to Movies/ISHA_Studio.",
+            params = mapOf(
+                "source_path_or_query" to "string",
+                "start_time" to "string",
+                "end_time" to "string",
+                "mute_audio" to "boolean",
+                "background_audio" to "string",
+                "overlay_text" to "string",
+                "speed" to "string",
+                "output_name" to "string"
+            ),
+            required = emptyList(),
+            paramDescriptions = mapOf(
+                "source_path_or_query" to "Full MP4 path, filename, or 'latest' for the most recent gallery video",
+                "start_time" to "Optional trim start timestamp e.g. '0', '5s', '0:15'",
+                "end_time" to "Optional trim end timestamp e.g. '10s', '0:30'",
+                "mute_audio" to "Set true to strip original audio track",
+                "background_audio" to "Optional audio file path or Music title to mix into the rendered video",
+                "overlay_text" to "Optional static text caption/watermark burned onto the video frames",
+                "speed" to "Optional playback speed multiplier e.g. '1.0', '1.5', '2.0'",
+                "output_name" to "Optional output filename e.g. 'reel_cut.mp4'"
+            )
+        ))
+
         return toolsArray
     }
 
@@ -2302,18 +2341,28 @@ object IshaToolRegistry {
 
                 "instagram_like_post" -> {
                     val a11y = IshaAccessibilityService.instance
-                    val success = a11y?.armInstagramLike() ?: false
-                    result.addProperty("status", if (success) "success" else "error")
-                    result.addProperty("message", "Instagram post / reel like kar diya hai Boss! ❤️")
+                    val activePkg = a11y?.rootInActiveWindow?.packageName?.toString() ?: ""
+                    val igActive = activePkg == "com.instagram.android" || activePkg == "com.instagram.lite"
+                    if (a11y == null || !isAnyInstagramInstalled(context) || !igActive) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Instagram screen active ya app installed nahi hai Boss.")
+                    } else {
+                        val success = a11y.armInstagramLike()
+                        result.addProperty("status", if (success) "success" else "error")
+                        result.addProperty("message", if (success) "Instagram post / reel like kar diya hai Boss! ❤️" else "Like button tap nahi ho paya Boss.")
+                    }
                 }
 
                 "instagram_comment_post" -> {
                     val comment = args.get("comment")?.asString ?: args.get("text")?.asString ?: ""
+                    val a11y = IshaAccessibilityService.instance
                     if (comment.isBlank()) {
                         result.addProperty("status", "error")
                         result.addProperty("message", "Comment text missing hai Boss.")
+                    } else if (!isAnyInstagramInstalled(context)) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Instagram app is device par installed nahi hai Boss.")
                     } else {
-                        val a11y = IshaAccessibilityService.instance
                         a11y?.armInstagramComment(comment)
                         result.addProperty("status", "success")
                         result.addProperty("message", "Instagram post par comment: \"$comment\" post kar diya hai Boss! 💬")
@@ -2331,22 +2380,15 @@ object IshaToolRegistry {
                     } else {
                         val cleanUser = username.replace("@", "").trim()
                         val dmUri = Uri.parse("https://ig.me/m/$cleanUser")
-                        val intent = Intent(Intent.ACTION_VIEW, dmUri).apply {
-                            setPackage("com.instagram.android")
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        val openedPkg = launchInstagramUriOrApp(context, dmUri)
+                        if (openedPkg == null) {
+                            result.addProperty("status", "error")
+                            result.addProperty("message", "Instagram app is device par installed nahi hai Boss.")
+                        } else {
+                            a11y?.armInstagramDM(cleanUser, message)
+                            result.addProperty("status", "success")
+                            result.addProperty("message", "Instagram par @$cleanUser ko message: \"$message\" send kiya ja raha hai Boss! ✉️")
                         }
-                        try {
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                            val launchIntent = context.packageManager.getLaunchIntentForPackage("com.instagram.android")
-                            if (launchIntent != null) {
-                                launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                try { context.startActivity(launchIntent) } catch (_: Exception) {}
-                            }
-                        }
-                        a11y?.armInstagramDM(cleanUser, message)
-                        result.addProperty("status", "success")
-                        result.addProperty("message", "Instagram par @$cleanUser ko message: \"$message\" send kiya ja raha hai Boss! ✉️")
                     }
                 }
 
@@ -2412,29 +2454,17 @@ object IshaToolRegistry {
                         destination.contains("story") -> Uri.parse("instagram://story-camera")
                         else -> null
                     }
-
-                    var launched = false
-                    if (targetUri != null) {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
-                                setPackage("com.instagram.android")
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            context.startActivity(intent)
-                            launched = true
-                        } catch (_: Exception) {}
+                    val launchedPkg = launchInstagramUriOrApp(context, targetUri)
+                    if (launchedPkg == null) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Instagram app is phone mein installed nahi hai Boss.")
+                    } else {
+                        a11y?.armInstagramNavigate(destination)
+                        result.addProperty("status", "success")
+                        result.addProperty("destination", destination)
+                        result.addProperty("package", launchedPkg)
+                        result.addProperty("message", "Instagram ($launchedPkg) par $destination open kar diya gaya hai Boss! 📱")
                     }
-                    if (!launched) {
-                        val launchIntent = context.packageManager.getLaunchIntentForPackage("com.instagram.android")
-                        if (launchIntent != null) {
-                            launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            try { context.startActivity(launchIntent) } catch (_: Exception) {}
-                        }
-                    }
-                    a11y?.armInstagramNavigate(destination)
-                    result.addProperty("status", "success")
-                    result.addProperty("destination", destination)
-                    result.addProperty("message", "Instagram $destination open kar diya gaya hai Boss! 📱")
                 }
 
                 "autonomous_ui_action" -> {
@@ -4464,19 +4494,33 @@ object IshaToolRegistry {
 
                 // 42. Send Email
                 "send_email" -> {
-                    val to = args.get("to")?.asString ?: ""
+                    val to = args.get("to")?.asString?.trim() ?: ""
                     val subject = args.get("subject")?.asString ?: ""
                     val body = args.get("body")?.asString ?: ""
 
+                    val mailtoBuilder = StringBuilder("mailto:${Uri.encode(to)}")
+                    val queryParts = mutableListOf<String>()
+                    if (subject.isNotBlank()) queryParts.add("subject=${Uri.encode(subject)}")
+                    if (body.isNotBlank()) queryParts.add("body=${Uri.encode(body)}")
+                    if (queryParts.isNotEmpty()) {
+                        mailtoBuilder.append("?").append(queryParts.joinToString("&"))
+                    }
+
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
-                        data = Uri.parse("mailto:$to")
+                        data = Uri.parse(mailtoBuilder.toString())
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf(to))
                         putExtra(Intent.EXTRA_SUBJECT, subject)
                         putExtra(Intent.EXTRA_TEXT, body)
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK
                     }
-                    context.startActivity(intent)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "$to ke liye email draft ready kar diya hai Boss! ✉️")
+                    try {
+                        context.startActivity(intent)
+                        result.addProperty("status", "success")
+                        result.addProperty("message", "$to ke liye email draft ready kar diya hai Boss! ✉️")
+                    } catch (e: Exception) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Email compose open nahi ho paya Boss: ${e.message}")
+                    }
                 }
 
                 // 43. Read Recent SMS
@@ -4831,12 +4875,29 @@ object IshaToolRegistry {
                     val y = args.get("y")?.asFloat
                     val a11y = IshaAccessibilityService.instance
                     if (a11y != null) {
+                        val beforeWin = a11y.rootInActiveWindow?.windowId
+                        val beforePkg = a11y.rootInActiveWindow?.packageName?.toString()
+                        val beforeSig = a11y.getScreenTextHierarchy().take(350)
                         if (x != null && y != null) {
                             val tapped = a11y.performClickCoordinate(x, y)
+                            if (tapped) {
+                                delay(250L)
+                                val changed = a11y.rootInActiveWindow?.windowId != beforeWin ||
+                                    a11y.rootInActiveWindow?.packageName?.toString() != beforePkg ||
+                                    a11y.getScreenTextHierarchy().take(350) != beforeSig
+                                result.addProperty("screen_changed", changed)
+                            }
                             result.addProperty("status", if (tapped) "success" else "failed")
                             result.addProperty("message", if (tapped) "Screen coordinate ($x, $y) par tap kar diya hai Boss!" else "Tap gesture execute nahi ho paya.")
                         } else if (target.isNotBlank()) {
                             val tapped = a11y.performClickByText(target)
+                            if (tapped) {
+                                delay(250L)
+                                val changed = a11y.rootInActiveWindow?.windowId != beforeWin ||
+                                    a11y.rootInActiveWindow?.packageName?.toString() != beforePkg ||
+                                    a11y.getScreenTextHierarchy().take(350) != beforeSig
+                                result.addProperty("screen_changed", changed)
+                            }
                             result.addProperty("status", if (tapped) "success" else "failed")
                             result.addProperty("message", if (tapped) "Tap request '$target' ke liye bheji." else "Exact unique control nahi mila, ya phone locked hai. Koi tap nahi kiya.")
                         } else {
@@ -5058,31 +5119,48 @@ object IshaToolRegistry {
                             null, null,
                             "${android.provider.CallLog.Calls.DATE} DESC"
                         )
+                        val timeFmt = SimpleDateFormat("hh:mm a, dd MMM", Locale.getDefault())
+                        val previewLines = mutableListOf<String>()
                         cursor?.use {
                             val numIdx = it.getColumnIndex(android.provider.CallLog.Calls.NUMBER)
                             val nameIdx = it.getColumnIndex(android.provider.CallLog.Calls.CACHED_NAME)
                             val typeIdx = it.getColumnIndex(android.provider.CallLog.Calls.TYPE)
                             val dateIdx = it.getColumnIndex(android.provider.CallLog.Calls.DATE)
                             while (it.moveToNext() && array.size() < count) {
+                                val num = it.getString(numIdx) ?: ""
+                                val rawName = it.getString(nameIdx)?.takeIf { s -> s.isNotBlank() }
+                                val displayName = rawName ?: lookupLocalContact(context, num) ?: "Unknown"
+                                val typeStr = when (it.getInt(typeIdx)) {
+                                    android.provider.CallLog.Calls.INCOMING_TYPE -> "Incoming"
+                                    android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
+                                    android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
+                                    else -> "Other"
+                                }
+                                val ts = it.getLong(dateIdx)
+                                val timeStr = if (ts > 0L) timeFmt.format(Date(ts)) else ""
                                 val item = JsonObject().apply {
-                                    addProperty("number", it.getString(numIdx) ?: "")
-                                    addProperty("name", it.getString(nameIdx) ?: "Unknown")
-                                    val typeStr = when (it.getInt(typeIdx)) {
-                                        android.provider.CallLog.Calls.INCOMING_TYPE -> "Incoming"
-                                        android.provider.CallLog.Calls.OUTGOING_TYPE -> "Outgoing"
-                                        android.provider.CallLog.Calls.MISSED_TYPE -> "Missed"
-                                        else -> "Other"
-                                    }
+                                    addProperty("number", num)
+                                    addProperty("name", displayName)
                                     addProperty("type", typeStr)
-                                    addProperty("date", it.getLong(dateIdx))
+                                    addProperty("date", ts)
+                                    if (timeStr.isNotBlank()) addProperty("time_formatted", timeStr)
                                 }
                                 array.add(item)
+                                if (previewLines.size < 5) {
+                                    val label = if (displayName != "Unknown") "$displayName ($num)" else num.ifBlank { "Unknown" }
+                                    previewLines.add("${previewLines.size + 1}. $label — $typeStr${if (timeStr.isNotBlank()) " ($timeStr)" else ""}")
+                                }
                             }
                         }
                         result.addProperty("status", "success")
                         result.add("calls", array)
                         result.addProperty("count", array.size())
-                        result.addProperty("message", "${array.size()} recent calls load ho gayi Boss.")
+                        val listText = previewLines.joinToString("\n")
+                        result.addProperty(
+                            "message",
+                            if (previewLines.isEmpty()) "Recent call log mein koi entry nahi mili Boss."
+                            else "${array.size()} recent calls:\n$listText"
+                        )
                     } catch (e: Exception) {
                         result.addProperty("status", "error")
                         result.addProperty("error", e.message ?: "Failed to read call log")
@@ -5497,6 +5575,11 @@ object IshaToolRegistry {
                 "universal_app_control", "discover_installed_apps", "list_app_workflows",
                 "analyze_screen_vision", "list_mcp_servers", "sync_mcp_server" -> {
                     executeUniversalControllerTool(context, name, args, result)
+                }
+
+                // 87c. ISHA Video Studio (Media3 Transformer)
+                "list_device_videos", "edit_video" -> {
+                    executeVideoStudioTool(context, name, args, result)
                 }
 
                 // 88. Organize Media Gallery & Local / Cross-Device Automation
@@ -6032,11 +6115,16 @@ object IshaToolRegistry {
             .firstOrNull(String::isNotBlank).orEmpty()
         val explicitPhoneRaw = args.get("phone_number")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
         val explicitDigits = explicitPhoneRaw.filter { it.isDigit() || it == '+' }
-        val explicitPhoneMatch = if (explicitPhoneRaw.matches(Regex("""\+?[\d ()-]+""")) &&
-            explicitDigits.filter(Char::isDigit).length in 7..15
-        ) {
-            ContactMatch(explicitDigits, rawName.ifBlank { explicitPhoneRaw })
-        } else null
+        val rawNameDigits = rawName.filter { it.isDigit() || it == '+' }
+        val explicitPhoneMatch = when {
+            explicitPhoneRaw.matches(Regex("""\+?[\d ()-]+""")) &&
+                explicitDigits.filter(Char::isDigit).length in 7..15 ->
+                ContactMatch(explicitDigits, rawName.ifBlank { explicitPhoneRaw })
+            rawName.matches(Regex("""\+?[\d ()-]+""")) &&
+                rawNameDigits.filter(Char::isDigit).length in 7..15 ->
+                ContactMatch(rawNameDigits, rawName)
+            else -> null
+        }
 
         val query = rawName.ifBlank { explicitPhoneRaw }
         if (tool == "send_whatsapp" && query.equals("Meta AI", true)) return null
@@ -8407,7 +8495,15 @@ object IshaToolRegistry {
             return
         }
 
+        val explicitPhoneArg = args.get("phone_number")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val rawNumCandidate = explicitPhoneArg.ifBlank { if (effectiveContact.any(Char::isDigit)) effectiveContact else contact }
+        val candidateDigits = rawNumCandidate.replace(Regex("[^0-9+]"), "")
         val resolvedPhone = resolveContactNumber(context, if (effectiveContact.isNotBlank()) effectiveContact else contact)
+            ?: candidateDigits.takeIf {
+                rawNumCandidate.matches(Regex("""\+?[\d ()-]+""")) &&
+                    it.replace("+", "").length in 7..15 &&
+                    !isDummyPhoneNumber(it)
+            }
 
         if (!resolvedPhone.isNullOrBlank()) {
             val digits = resolvedPhone.replace(Regex("[^0-9]"), "")
@@ -8426,8 +8522,13 @@ object IshaToolRegistry {
                 } catch (_: Exception) {
                     context.startActivity(intent)
                 }
-                a11y?.armWhatsappAutoSendPreFilled()
+                val a11yState = if (a11y != null) {
+                    a11y.armWhatsappAutoSendPreFilled()
+                    awaitWhatsappPrefillSendState(a11y)
+                } else "a11y_inactive"
                 result.addProperty("status", "success")
+                result.addProperty("a11y_send_state", a11yState)
+                if (a11yState == "sent") result.addProperty("verified", true)
                 result.addProperty("contact", effectiveContact.ifBlank { contact })
                 result.addProperty("message", "WhatsApp message sent to ${effectiveContact.ifBlank { contact }}: \"$msg\"")
             } catch (e: Exception) {
@@ -8449,6 +8550,44 @@ object IshaToolRegistry {
             result.addProperty("status", "error")
             result.addProperty("message", "WhatsApp message kisko bhejna hai Boss? Contact ka naam batayein.")
         }
+    }
+
+    /** Polls Accessibility pre-filled WhatsApp send state briefly so ExecutionVerifier observes real Send completion. */
+    private suspend fun awaitWhatsappPrefillSendState(a11y: IshaAccessibilityService): String {
+        withTimeoutOrNull(4_500L) {
+            while (a11y.lastWhatsappPreFilledSendState == "pending") {
+                delay(200L)
+            }
+        }
+        return a11y.lastWhatsappPreFilledSendState
+    }
+
+    private fun isAnyInstagramInstalled(context: Context): Boolean =
+        listOf("com.instagram.android", "com.instagram.lite").any { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }
+
+    /** Attempts Instagram deep link or package launch without claiming success when uninstalled. */
+    private fun launchInstagramUriOrApp(context: Context, targetUri: Uri?): String? {
+        if (targetUri != null) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
+                    setPackage("com.instagram.android")
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+                return "com.instagram.android"
+            } catch (_: Exception) {}
+        }
+        for (pkg in listOf("com.instagram.android", "com.instagram.lite")) {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+            launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            try {
+                context.startActivity(launchIntent)
+                return pkg
+            } catch (_: Exception) {}
+        }
+        return null
     }
 
     private suspend fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {
@@ -9104,6 +9243,59 @@ object IshaToolRegistry {
                 res.entrySet().forEach { (k, v) -> result.add(k, v) }
             }
         }
+    }
+
+    /** Executes ISHA Video Studio tools (list_device_videos / edit_video) via Jetpack Media3. */
+    private suspend fun executeVideoStudioTool(
+        context: Context,
+        toolName: String,
+        args: JsonObject,
+        result: JsonObject
+    ) {
+        if (toolName == "list_device_videos") {
+            val query = args.get("query")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+            val videos = com.aura.assistant.plugins.IshaVideoStudioEngine.discoverRecentVideos(context, query)
+            result.addProperty("status", "success")
+            result.addProperty("count", videos.size)
+            result.add("videos", com.aura.assistant.plugins.IshaVideoStudioEngine.formatVideosAsJsonArray(videos))
+            val preview = videos.take(5).joinToString(", ") { v ->
+                "${v.displayName} (${v.durationMs / 1000.0}s)"
+            }
+            result.addProperty(
+                "message",
+                if (videos.isEmpty()) "Gallery mein abhi koi matching video nahi mila Boss."
+                else "${videos.size} videos mile: $preview"
+            )
+            return
+        }
+
+        val source = args.get("source_path_or_query")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?: args.get("path")?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+            ?: "latest"
+        val startMs = com.aura.assistant.plugins.IshaVideoStudioEngine.parseTimeToMillis(
+            args.get("start_time")?.takeIf { it.isJsonPrimitive }?.asString
+        )
+        val endMs = com.aura.assistant.plugins.IshaVideoStudioEngine.parseTimeToMillis(
+            args.get("end_time")?.takeIf { it.isJsonPrimitive }?.asString
+        )
+        val mute = args.get("mute_audio")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+        val bgAudio = args.get("background_audio")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val overlayText = args.get("overlay_text")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+        val speed = args.get("speed")?.takeIf { it.isJsonPrimitive }?.asString?.toFloatOrNull() ?: 1.0f
+        val outputName = args.get("output_name")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+
+        val req = com.aura.assistant.plugins.VideoEditRequest(
+            sourcePathOrQuery = source,
+            startMs = startMs,
+            endMs = endMs,
+            muteAudio = mute,
+            backgroundAudioPathOrQuery = bgAudio,
+            overlayText = overlayText,
+            speed = speed,
+            outputFileName = outputName
+        )
+        val res = com.aura.assistant.plugins.IshaVideoStudioEngine.editVideo(context, req)
+        res.entrySet().forEach { (k, v) -> result.add(k, v) }
     }
 }
 

@@ -209,9 +209,22 @@ object ExecutionVerifier {
                     val msg = executionResult?.get("message")?.asString ?: "AI Vision screen check completed."
                     VerificationEvidence(verified, msg, "ai_vision_screen_capture")
                 }
-                "discover_installed_apps", "list_app_workflows", "list_mcp_servers", "sync_mcp_server" -> {
+                "discover_installed_apps", "list_app_workflows", "list_mcp_servers", "sync_mcp_server", "list_device_videos" -> {
                     val ok = status == "success"
                     VerificationEvidence(ok, executionResult?.get("message")?.asString ?: "Plugin registry read.", "local_plugin_query")
+                }
+                "edit_video" -> {
+                    val outPath = executionResult?.get("output_path")?.asString?.trim().orEmpty()
+                    val file = if (outPath.isNotEmpty()) java.io.File(outPath) else null
+                    val verified = status == "success" &&
+                        executionResult?.get("verified")?.asBoolean == true &&
+                        file != null && file.exists() && file.length() > 1024L
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = if (verified) "Rendered MP4 verified on disk ($outPath)"
+                        else executionResult?.get("message")?.asString ?: "Rendered video file could not be verified on disk.",
+                        method = "video_studio_media3_readback"
+                    )
                 }
                 "screen_scroll" -> verifyScreenScroll(arguments, executionResult)
                 "take_screenshot" -> verifyTakeScreenshot(executionResult)
@@ -267,7 +280,8 @@ object ExecutionVerifier {
                     label = "Google Maps",
                     executionResult = executionResult
                 )
-                "send_sms", "send_whatsapp", "send_whatsapp_media",
+                "send_whatsapp" -> verifyWhatsappSend(executionResult)
+                "send_sms", "send_whatsapp_media",
                 "whatsapp_post_status", "whatsapp_trigger_backup", "whatsapp_open_settings",
                 "instagram_like_post", "instagram_comment_post", "instagram_send_dm", "instagram_post_story",
                 "instagram_navigate", "telegram_action", "twitter_control", "snapchat_control",
@@ -373,10 +387,20 @@ object ExecutionVerifier {
                         method = "js_sandbox_eval_readback"
                     )
                 }
+                "open_system_settings" -> verifyForegroundPackageContract(
+                    expectedPackages = listOf("com.android.settings", "settings"),
+                    label = "System Settings",
+                    executionResult = executionResult
+                )
+                "send_email" -> verifyForegroundPackageContract(
+                    expectedPackages = listOf("com.google.android.gm", "email", "mail", "outlook", "yahoo"),
+                    label = "Email Compose",
+                    executionResult = executionResult
+                )
                 "clear_notifications", "delete_whatsapp_media",
-                "open_system_settings", "set_navigation_mode", "manage_app_storage",
+                "set_navigation_mode", "manage_app_storage",
                 "install_store_app", "show_recent_media", "empty_recycle_bin",
-                "add_calendar_event", "send_email", "emergency_sos",
+                "add_calendar_event", "emergency_sos",
                 "teach_command_rule", "perform_app_action",
                 "delete_file", "share_media", "youtube_interact", "cross_app_workflow" -> {
                     VerificationEvidence(false, "Action ka final result confirm nahi hua.", "dispatch_only")
@@ -553,15 +577,33 @@ object ExecutionVerifier {
         }
         val a11y = IshaAccessibilityService.instance
         val activePkg = try { a11y?.rootInActiveWindow?.packageName?.toString()?.lowercase() } catch (_: Exception) { null }
-        if (a11y != null && !activePkg.isNullOrBlank()) {
-            val matched = expectedPackages.any { activePkg.contains(it.lowercase()) }
-            if (matched) {
-                return VerificationEvidence(
-                    verified = true,
-                    observedState = "$label active in foreground ($activePkg)",
-                    method = "a11y_foreground_window_verified"
-                )
-            }
+        val windowPkgs = try {
+            a11y?.windows
+                ?.filter { it.isActive || it.isFocused || it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?.mapNotNull { w -> try { w.root?.packageName?.toString()?.lowercase() } catch (_: Exception) { null } }
+                .orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val recentPkgAgeMs = if (a11y != null && a11y.lastObservedForegroundAtMs > 0L) {
+            System.currentTimeMillis() - a11y.lastObservedForegroundAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        val recentEventPkg = a11y?.lastObservedForegroundPackage?.takeIf { recentPkgAgeMs in 0L..4_000L }
+        val candidatePkgs = (listOfNotNull(activePkg, recentEventPkg) + windowPkgs).distinct()
+        val matchedPkg = candidatePkgs.firstOrNull { pkg -> expectedPackages.any { pkg.contains(it.lowercase()) } }
+        if (a11y != null && matchedPkg != null) {
+            return VerificationEvidence(
+                verified = true,
+                observedState = "$label active in foreground ($matchedPkg)",
+                method = "a11y_foreground_window_verified"
+            )
+        }
+        if (a11y != null) {
+            try {
+                Log.d("ExecutionVerifier", "verifyForegroundPackageContract($label) missed: expected=$expectedPackages, candidates=$candidatePkgs")
+            } catch (_: Throwable) {}
         }
         val isSuccess = status == null || status == "success" || status == "settings_opened"
         return VerificationEvidence(
@@ -856,9 +898,43 @@ object ExecutionVerifier {
         )
     }
 
+    private fun verifyWhatsappSend(executionResult: JsonObject?): VerificationEvidence {
+        val status = executionResult?.get("status")?.asString
+        if (status == "error" || status == "failed") {
+            return VerificationEvidence(
+                verified = false,
+                observedState = executionResult?.get("message")?.asString ?: "WhatsApp send failed",
+                method = "whatsapp_send_error"
+            )
+        }
+        val state = executionResult?.get("a11y_send_state")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: IshaAccessibilityService.instance?.lastWhatsappPreFilledSendState
+            ?: ""
+        if (state == "sent" || executionResult?.get("verified")?.asBoolean == true) {
+            return VerificationEvidence(
+                verified = true,
+                observedState = executionResult?.get("message")?.asString ?: "WhatsApp message Accessibility ke through Send verify hua.",
+                method = "whatsapp_a11y_send_verified"
+            )
+        }
+        if (state == "pending") {
+            return VerificationEvidence(
+                verified = false,
+                observedState = "WhatsApp chat khul rahi hai, Send button click verify ho raha hai.",
+                method = "whatsapp_send_pending"
+            )
+        }
+        return VerificationEvidence(
+            verified = false,
+            observedState = if (state.isNotBlank()) "WhatsApp Send confirm nahi hua ($state)."
+            else "App se final action ka confirmation nahi mila.",
+            method = "whatsapp_a11y_send_unverified"
+        )
+    }
+
     private fun verifyUiAction(context: Context, toolName: String, executionResult: JsonObject?): VerificationEvidence {
         val status = executionResult?.get("status")?.asString
-        if (status == "error") {
+        if (status == "error" || status == "failed") {
             val msg = executionResult.get("message")?.asString ?: "UI action failed"
             return VerificationEvidence(verified = false, observedState = msg, method = "ui_action_error")
         }
@@ -868,6 +944,15 @@ object ExecutionVerifier {
                 verified = false,
                 observedState = "Accessibility service unavailable to perform physical screen action",
                 method = "a11y_unavailable"
+            )
+        }
+        val screenChanged = executionResult?.get("screen_changed")?.takeIf { it.isJsonPrimitive }?.asBoolean == true ||
+            executionResult?.get("verified")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+        if (screenChanged && (status == null || status == "success")) {
+            return VerificationEvidence(
+                verified = true,
+                observedState = "Screen UI transition after '$toolName' verified via AccessibilityService",
+                method = "a11y_ui_transition_verified"
             )
         }
         return VerificationEvidence(

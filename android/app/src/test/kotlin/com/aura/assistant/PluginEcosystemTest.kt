@@ -12,10 +12,12 @@ import com.aura.assistant.plugins.ControlLayer
 import com.aura.assistant.plugins.IshaPluginManager
 import com.aura.assistant.plugins.IshaPluginRegistry
 import com.aura.assistant.plugins.IshaScreenVisionEngine
+import com.aura.assistant.plugins.IshaVideoStudioEngine
 import com.aura.assistant.plugins.McpClientManager
 import com.aura.assistant.plugins.McpConnectionStatus
 import com.aura.assistant.plugins.PluginHealthStatus
 import com.aura.assistant.plugins.UniversalAppController
+import com.aura.assistant.plugins.VideoEditRequest
 import com.google.gson.JsonParser
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -56,7 +58,7 @@ class PluginEcosystemTest {
     @Test
     fun registryHasUniquePluginsValidLayersAndNonOverlappingToolOwnership() {
         val plugins = IshaPluginRegistry.allPlugins()
-        assertEquals(10, plugins.size)
+        assertEquals(11, plugins.size)
         assertEquals(plugins.size, plugins.map { it.id }.toSet().size)
 
         val claimedTools = mutableMapOf<String, String>()
@@ -70,6 +72,8 @@ class PluginEcosystemTest {
         assertTrue(declaredNames.contains("list_app_workflows"))
         assertTrue(declaredNames.contains("list_mcp_servers"))
         assertTrue(declaredNames.contains("sync_mcp_server"))
+        assertTrue(declaredNames.contains("list_device_videos"))
+        assertTrue(declaredNames.contains("edit_video"))
 
         for (spec in plugins) {
             assertTrue("Plugin ${spec.id} must have supportedLayers", spec.supportedLayers.isNotEmpty())
@@ -452,6 +456,52 @@ class PluginEcosystemTest {
             runCatching { server.close() }
             serverThread.interrupt()
         }
+    }
+
+    @Test
+    fun videoStudioValidatesRequestsParsesDurationsAndEnforcesPluginGovernance() = runBlocking {
+        assertEquals(15_000L, IshaVideoStudioEngine.parseTimeToMillis("15s"))
+        assertEquals(90_000L, IshaVideoStudioEngine.parseTimeToMillis("1:30"))
+        assertEquals(75_000L, IshaVideoStudioEngine.parseTimeToMillis("00:01:15"))
+        assertEquals("clip_01.mp4", IshaVideoStudioEngine.sanitizeOutputFileName("clip 01?.mp4"))
+
+        val (badRangeOk, badRangeMsg) = IshaVideoStudioEngine.validateRequest(
+            VideoEditRequest(sourcePathOrQuery = "latest", startMs = 5000L, endMs = 2000L)
+        )
+        assertFalse(badRangeOk)
+        assertNotNull(badRangeMsg)
+
+        val (badSpeedOk, _) = IshaVideoStudioEngine.validateRequest(
+            VideoEditRequest(sourcePathOrQuery = "latest", speed = 8.0f)
+        )
+        assertFalse(badSpeedOk)
+
+        val (goodOk, _) = IshaVideoStudioEngine.validateRequest(
+            VideoEditRequest(sourcePathOrQuery = "latest", startMs = 0L, endMs = 3000L, speed = 1.5f)
+        )
+        assertTrue(goodOk)
+
+        val routed = IshaToolRouter.resolveToolNamesForPrompt(
+            prompt = "Gallery ki latest video trim karo aur text overlay lagao",
+            context = fakeContext
+        )
+        assertTrue("edit_video" in routed)
+        assertTrue("list_device_videos" in routed)
+
+        IshaPluginManager.setPluginEnabled(fakeContext, "video_studio", false)
+        val blockedRouted = IshaToolRouter.resolveToolNamesForPrompt(
+            prompt = "Gallery ki latest video trim karo",
+            context = fakeContext
+        )
+        assertFalse("edit_video" in blockedRouted)
+        val blockedExec = ExecutionEngine.executeTool(
+            context = fakeContext,
+            toolName = "edit_video",
+            arguments = JsonObject().apply { addProperty("source_path_or_query", "latest") },
+            scope = CoroutineScope(Dispatchers.Unconfined)
+        )
+        assertEquals("error", blockedExec.get("status")?.asString)
+        assertTrue(blockedExec.get("message")?.asString.orEmpty().contains("disabled", ignoreCase = true))
     }
 
     private class InMemoryContext(private val rootDir: File) : ContextWrapper(null) {

@@ -37,14 +37,17 @@ object ExecutionEngine {
         "youtube_fg_loading",
         "media_playback_pending",
         "torch_state_pending",
-        "next_alarm_clock"
+        "next_alarm_clock",
+        "whatsapp_send_pending",
+        "action_dispatch_contract"
     )
 
     private val ASYNC_IN_PROGRESS_METHODS = setOf(
         "youtube_autoplay_pending",
         "youtube_fg_loading",
         "youtube_unverified",
-        "media_playback_pending"
+        "media_playback_pending",
+        "whatsapp_send_pending"
     )
 
     private val RETRYABLE_STATE_MISMATCH_METHODS = setOf(
@@ -217,7 +220,8 @@ object ExecutionEngine {
 
             // Non-blocking transient settle poll (e.g. Activity window transitions, keyguard dismiss animations)
             if (executionResult.status == ToolStatus.SUCCESS && !evidence.verified && evidence.method in TRANSIENT_SETTLE_METHODS) {
-                for (settleAttempt in 1..2) {
+                val maxPolls = if (evidence.method in setOf("action_dispatch_contract", "foreground_transition_pending")) 8 else 2
+                for (settleAttempt in 1..maxPolls) {
                     delay(400L)
                     evidence = ExecutionVerifier.verify(
                         context = context,

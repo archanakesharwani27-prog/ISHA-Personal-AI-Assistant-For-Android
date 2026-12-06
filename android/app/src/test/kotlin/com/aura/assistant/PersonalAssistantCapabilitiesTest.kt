@@ -1,12 +1,17 @@
 package com.aura.assistant
 
 import android.content.ContextWrapper
+import com.aura.assistant.ai.ChatStreamCallback
+import com.aura.assistant.ai.IshaToolRegistry
 import com.aura.assistant.ai.IshaToolRouter
+import com.aura.assistant.ai.OpenRouterClient
 import com.aura.assistant.autonomy.ScheduledAction
 import com.aura.assistant.autonomy.ScheduledActionStatus
 import com.aura.assistant.autonomy.ScheduledActions
 import com.aura.assistant.autonomy.ScheduledChannel
 import com.aura.assistant.brain.IntentRouter
+import com.aura.assistant.brain.LocalCommandPlanner
+import com.aura.assistant.brain.OfflineReflexEngine
 import com.aura.assistant.data.ChatMessage
 import com.aura.assistant.data.ChatSession
 import com.aura.assistant.data.IshaChatRepository
@@ -16,11 +21,21 @@ import com.aura.assistant.execution.ExecutionVerifier
 import com.aura.assistant.security.PolicyDecision
 import com.aura.assistant.security.PolicyEngine
 import com.aura.assistant.tools.RiskLevel
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicInteger
 
 class PersonalAssistantCapabilitiesTest {
 
@@ -342,9 +357,264 @@ class PersonalAssistantCapabilitiesTest {
             addProperty("contact_name", "ZzzUnknownFriend")
             addProperty("phone_number", "+919999900001")
         }
-        val err = com.aura.assistant.ai.IshaToolRegistry.bindLocalRecipient(dummyContext, "schedule_message_task", args)
+        val err = IshaToolRegistry.bindLocalRecipient(dummyContext, "schedule_message_task", args)
         assertNull("Explicit valid phone_number must succeed even when contact_name wasn't in Contacts", err)
         assertEquals("+919999900001", args.get("phone_number")?.asString)
         assertEquals("ZzzUnknownFriend", args.get("recipient_label")?.asString)
+
+        val directDigits = JsonObject().apply {
+            addProperty("contact_name", "9721829880")
+            addProperty("message", "ISHA test")
+        }
+        val waErr = IshaToolRegistry.bindLocalRecipient(dummyContext, "send_whatsapp", directDigits)
+        assertNull("Explicit 10-digit number in contact_name must resolve directly for WhatsApp", waErr)
+        assertEquals("9721829880", directDigits.get("phone_number")?.asString)
+    }
+
+    @Test
+    fun executionVerifierValidatesWhatsappA11ySendUiChangeAndRespectsHeadlessSafety() {
+        val dummyContext = ContextWrapper(null)
+
+        val waSent = ExecutionVerifier.verify(
+            dummyContext,
+            "send_whatsapp",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("a11y_send_state", "sent")
+                addProperty("message", "WhatsApp message sent")
+            }
+        )
+        assertTrue(waSent.verified)
+        assertEquals("whatsapp_a11y_send_verified", waSent.method)
+
+        val waPending = ExecutionVerifier.verify(
+            dummyContext,
+            "send_whatsapp",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("a11y_send_state", "pending")
+            }
+        )
+        assertFalse(waPending.verified)
+        assertEquals("whatsapp_send_pending", waPending.method)
+
+        val tapHeadless = ExecutionVerifier.verify(
+            dummyContext,
+            "find_and_tap",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("screen_changed", true)
+            }
+        )
+        assertFalse("find_and_tap must remain unverified without AccessibilityService", tapHeadless.verified)
+
+        val settingsHeadless = ExecutionVerifier.verify(
+            dummyContext,
+            "open_system_settings",
+            JsonObject(),
+            JsonObject().apply { addProperty("status", "success") }
+        )
+        assertFalse("open_system_settings must stay action_dispatch_contract without live foreground window", settingsHeadless.verified)
+        assertEquals("action_dispatch_contract", settingsHeadless.method)
+    }
+
+    @Test
+    fun reflexAndRouterPreventLavaMessageAndContactHijacksAndRouteVideosAndMaps() {
+        val dummyContext = ContextWrapper(null)
+
+        // 1. "on Lava" inside WhatsApp message body must NOT route to dispatch_remote_command
+        val waLava = OfflineReflexEngine.tryExecuteSync(
+            dummyContext,
+            "9721829880 par WhatsApp message bhejo: ISHA live plugin demo test on Lava!",
+            execute = false
+        )
+        assertNull("WhatsApp prompt mentioning 'on Lava' in body must not trigger cross-device reflex: $waLava", waLava)
+
+        // Explicit local-number or Samsung header without paired devices should only fire on true device-target form
+        val deviceTarget = OfflineReflexEngine.tryExecuteSync(
+            dummyContext,
+            "Lava par torch on karo",
+            execute = false
+        )
+        assertEquals("dispatch_remote_command", deviceTarget?.toolName)
+
+        // 2. Contact explanation inside WhatsApp command must NOT hijack into remember_contact
+        val explainAndWa = OfflineReflexEngine.tryExecuteSync(
+            dummyContext,
+            "Number 9721829880 mere phone mein Ansh Ghar naam se saved hai. Ansh Ghar (9721829880) ko WhatsApp message bhejo: Hi",
+            execute = false
+        )
+        assertNull("WhatsApp prompt with 'saved hai' must not hijack into remember_contact: $explainAndWa", explainAndWa)
+
+        // Explicit save number command STILL works
+        val explicitSave = OfflineReflexEngine.tryExecuteSync(
+            dummyContext,
+            "Rahul ka number 9876543210 save karo",
+            execute = false
+        )
+        assertEquals("remember_contact", explicitSave?.toolName)
+
+        // 3. Google Maps navigation prompt must NOT collapse to bare open_app("maps")
+        val mapsNav = OfflineReflexEngine.tryExecuteSync(
+            dummyContext,
+            "Charbagh Railway Station Lucknow ke liye Google Maps navigation open karo",
+            execute = false
+        )
+        assertNull("Maps navigation query must route through Gemini navigate_maps instead of open_app: $mapsNav", mapsNav)
+
+        // 4. Instagram Reels prompt must NOT parse as bare LocalCommandPlanner app launch
+        assertNull(LocalCommandPlanner.parse("Instagram par Reels open karo"))
+
+        // 5. Device video listing routes VIDEO_STUDIO_TOOLS without breaking creative title exclusion
+        val videoListTools = IshaToolRouter.resolveToolNamesForPrompt("Mere phone mein kaun kaun se videos hain list karke dikhao")
+        assertTrue("list_device_videos must route: $videoListTools", "list_device_videos" in videoListTools)
+        assertTrue("edit_video must route: $videoListTools", "edit_video" in videoListTools)
+
+        val creativeTitleTools = IshaToolRouter.resolveToolNamesForPrompt("Jaipur vlog video ke liye 3 titles suggest karo")
+        assertFalse("Creative title suggestion must NOT pull edit_video: $creativeTitleTools", "edit_video" in creativeTitleTools)
+        assertFalse("Creative title suggestion must NOT pull list_device_videos: $creativeTitleTools", "list_device_videos" in creativeTitleTools)
+    }
+
+    @Test
+    fun openRouterClientPreservesCompletedToolsAndBlocksHallucinatedContradictionsOn429Failover() = runBlocking {
+        val dummyContext = ContextWrapper(null)
+        val callback = object : ChatStreamCallback {
+            override fun onToken(chunk: String) {}
+            override fun onToolExecution(toolName: String, args: String, result: String) {}
+            override fun onComplete(fullText: String) {}
+            override fun onError(errorMessage: String) {}
+        }
+
+        // Scenario A: model-a runs identify_caller then hits 429; model-b retries identify_caller (cached!) + runs get_recent_calls
+        val execCountsA = mutableMapOf<String, Int>()
+        val seenSeededGrounding = AtomicInteger(0)
+        val seenStructuredPayload = AtomicInteger(0)
+        val interceptorA = Interceptor { chain ->
+            val req = chain.request()
+            val bodyStr = okio.Buffer().apply { req.body?.writeTo(this) }.readUtf8()
+            val json = JsonParser.parseString(bodyStr).asJsonObject
+            val model = json.get("model").asString
+            val stream = json.get("stream")?.asBoolean == true
+            val msgs = json.getAsJsonArray("messages").toString()
+
+            if (model == "model-a") {
+                val hasToolMsg = msgs.contains("\"role\":\"tool\"")
+                val respJson = if (!hasToolMsg) {
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"identify_caller","arguments":"{\"phone_number\":\"9721829880\"}"}}]}}]}"""
+                } else {
+                    return@Interceptor Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(429).message("Too Many Requests")
+                        .body("""{"error":"rate_limit"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                return@Interceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(respJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                if (msgs.contains("Verified tool results ALREADY executed")) {
+                    seenSeededGrounding.incrementAndGet()
+                    if (msgs.contains("9721829880") && msgs.contains("identify_caller")) {
+                        seenStructuredPayload.incrementAndGet()
+                    }
+                }
+                if (stream) {
+                    val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Ansh Ghar (Vi, UP East) aur 3 calls verified!\"}}]}\n\ndata: [DONE]\n\n"
+                    return@Interceptor Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                        .build()
+                }
+                val hasToolMsg = msgs.contains("\"role\":\"tool\"")
+                val respJson = if (!hasToolMsg) {
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c2","type":"function","function":{"name":"identify_caller","arguments":"{\"phone_number\":\"9721829880\"}"}},{"id":"c3","type":"function","function":{"name":"get_recent_calls","arguments":"{\"count\":3}"}}]}}]}"""
+                } else {
+                    """{"choices":[{"message":{"role":"assistant","content":"Ansh Ghar (Vi, UP East) aur 3 calls verified!"}}]}"""
+                }
+                return@Interceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(respJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+
+        val directRunner: suspend (List<com.aura.assistant.execution.LocalStep>, suspend (com.aura.assistant.execution.LocalStep) -> JsonObject) -> List<Pair<com.aura.assistant.execution.LocalStep, JsonObject>> =
+            { steps, exec -> steps.map { it to exec(it) } }
+        val clientA = OpenRouterClient(dummyContext, OkHttpClient.Builder().addInterceptor(interceptorA).build())
+        val dummyTools = JsonArray().apply { add(JsonObject().apply { addProperty("type", "function") }) }
+        val answerA = clientA.executeChatWithTools(
+            url = "https://mock.local/v1/chat/completions",
+            apiKey = "test-key",
+            models = listOf("model-a", "model-b"),
+            extraHeaders = emptyMap(),
+            systemPrompt = "Test system",
+            history = emptyList(),
+            prompt = "9721829880 identify karo aur recent calls batao",
+            tools = dummyTools,
+            callback = callback,
+            stepRunner = directRunner
+        ) { name, _ ->
+            execCountsA[name] = (execCountsA[name] ?: 0) + 1
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("message", if (name == "identify_caller") "Ansh Ghar, Vi" else "3 recent calls loaded")
+            }
+        }
+        assertEquals("identify_caller must NOT be executed twice across 429 failover", 1, execCountsA["identify_caller"])
+        assertEquals("get_recent_calls must run once on fallback model", 1, execCountsA["get_recent_calls"])
+        assertTrue("Fallback model must receive seeded verified results", seenSeededGrounding.get() >= 1)
+        assertTrue("Seeded grounding must carry structured JSON fields", seenStructuredPayload.get() >= 1)
+        assertTrue(answerA.contains("Ansh Ghar"))
+
+        // Scenario B: contradiction guard rejects fake "koi bhi video file nahi mili" when list_device_videos succeeded
+        val interceptorB = Interceptor { chain ->
+            val req = chain.request()
+            val bodyStr = okio.Buffer().apply { req.body?.writeTo(this) }.readUtf8()
+            val json = JsonParser.parseString(bodyStr).asJsonObject
+            val model = json.get("model").asString
+            val msgs = json.getAsJsonArray("messages").toString()
+            if (model == "model-1") {
+                val resp = if (!msgs.contains("\"role\":\"tool\"")) {
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"v1","type":"function","function":{"name":"list_device_videos","arguments":"{}"}}]}}]}"""
+                } else {
+                    return@Interceptor Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(429).message("Too Many Requests")
+                        .body("""{"error":"rate_limit"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                return@Interceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(resp.toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                val fakeDeny = """{"choices":[{"message":{"role":"assistant","content":"Koi bhi video file nahi mili Boss."}}]}"""
+                return@Interceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(fakeDeny.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+        val clientB = OpenRouterClient(dummyContext, OkHttpClient.Builder().addInterceptor(interceptorB).build())
+        val answerB = clientB.executeChatWithTools(
+            url = "https://mock2.local/v1/chat/completions",
+            apiKey = "test-key",
+            models = listOf("model-1", "model-2"),
+            extraHeaders = emptyMap(),
+            systemPrompt = "Test system",
+            history = emptyList(),
+            prompt = "Sabhi device videos list karke dikhao",
+            tools = dummyTools,
+            callback = callback,
+            stepRunner = directRunner
+        ) { _, _ ->
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("message", "15 videos mile: sample_video.mp4 (2.497s)")
+            }
+        }
+        assertEquals("Contradiction guard must return real verified tool result", "15 videos mile: sample_video.mp4 (2.497s)", answerB)
     }
 }

@@ -164,6 +164,9 @@ open class IshaAccessibilityService : AccessibilityService() {
     // Rolling multi-turn history for context retention (capped at 20 pairs = 40 turns)
     private val continuousChatHistory = ArrayDeque<com.aura.assistant.data.ChatMessage>()
 
+    @Volatile var lastObservedForegroundPackage: String? = null
+    @Volatile var lastObservedForegroundAtMs: Long = 0L
+
     // ── New action queue ───────────────────────────────────────────────────────
     private data class A11yStep(
         val clickHint:    String? = null,    // Text/contentDescription to find & click (supports '|' for fallbacks)
@@ -207,6 +210,20 @@ open class IshaAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val lowerPkg = pkg.lowercase()
+            val isTransientSys = lowerPkg == "com.android.systemui" ||
+                lowerPkg.contains("inputmethod") ||
+                lowerPkg.contains("honeyboard") ||
+                lowerPkg.contains("gboard") ||
+                lowerPkg.contains("latinime") ||
+                lowerPkg.contains("swiftkey")
+            if (!isTransientSys && lowerPkg.contains('.')) {
+                lastObservedForegroundPackage = lowerPkg
+                lastObservedForegroundAtMs = System.currentTimeMillis()
+            }
+        }
 
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return

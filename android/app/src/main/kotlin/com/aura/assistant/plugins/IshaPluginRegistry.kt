@@ -1,6 +1,7 @@
 package com.aura.assistant.plugins
 
 import android.Manifest
+import android.os.Build
 
 /**
  * Central catalog of all real plugins backed by genuinely implemented ISHA modules.
@@ -299,6 +300,25 @@ object IshaPluginRegistry {
                 "read_notifications",
                 "clear_notifications",
                 "toggle_message_announcements"
+            )
+        ),
+        IshaPluginSpec(
+            id = "video_studio",
+            name = "Video Studio",
+            category = "Creative Tools",
+            subtitle = "On-device trim, music mix, captions & MP4 render",
+            description = "Hardware-accelerated Jetpack Media3 video editor for trimming clips, muting or mixing background music, burning text overlays, and adjusting speed.",
+            iconKey = "video",
+            supportedLayers = listOf(ControlLayer.NATIVE_ANDROID_API),
+            preferredLayer = ControlLayer.NATIVE_ANDROID_API,
+            requiredPermissions = if (Build.VERSION.SDK_INT >= 33) {
+                listOf(Manifest.permission.READ_MEDIA_VIDEO)
+            } else {
+                listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            },
+            toolNames = setOf(
+                "list_device_videos",
+                "edit_video"
             )
         )
     )

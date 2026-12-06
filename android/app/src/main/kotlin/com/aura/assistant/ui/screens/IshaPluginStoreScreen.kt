@@ -964,6 +964,7 @@ private fun iconForPlugin(iconKey: String): ImageVector = when (iconKey) {
     "youtube" -> Icons.Default.PlayCircleOutline
     "instagram" -> Icons.Default.PhotoCamera
     "gmail" -> Icons.Default.Email
+    "video" -> Icons.Default.MovieCreation
     "mcp" -> Icons.Default.Hub
     else -> Icons.Default.Extension
 }

@@ -99,6 +99,11 @@ object IshaToolRouter {
         "sync_mcp_server"
     )
 
+    val VIDEO_STUDIO_TOOLS = setOf(
+        "list_device_videos",
+        "edit_video"
+    )
+
     val TIME_PRODUCTIVITY_TOOLS = setOf(
         "create_alarm",
         "create_reminder",
@@ -311,6 +316,16 @@ object IshaToolRouter {
         Pattern.CASE_INSENSITIVE
     )
 
+    private val VIDEO_STUDIO_PATTERN = Pattern.compile(
+        "\\b(trim video|cut video|video trim|video studio|mute video|video audio|text overlay|burn.*caption|slow motion|render video|list_device_videos|edit_video|latest video|gallery.*video|device videos?)\\b|\\b(?:phone|device|mere|apne|sabhi|saare|all|recent).*\\bvideos?\\b|\\bvideos?\\b.*\\b(?:list|dikhao|batao|hain?|check|edit\\s+(?:karo|kar\\s*do|kardo|karna)|trim\\s+(?:karo|kar\\s*do|kardo))\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val EXPLICIT_VIDEO_EDIT_ACTION_PATTERN = Pattern.compile(
+        "\\b(trim|cut|mute|overlay|speed|render|edit_video|list_device_videos|video studio)\\b|\\b(?:edit\\s+(?:karo|kar\\s*do|kardo))\\b|\\bvideos?\\s+(?:list|dikhao|batao)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
     private val CODE_AND_FILE_PATTERN = Pattern.compile(
         "\\b(html|file|save|write.*file|code|script|banao.*file|chrome.*open|calculator.*html|run.*code|execute|synthesize|self heal|macro|widget|calculator banao|game banao)\\b",
         Pattern.CASE_INSENSITIVE
@@ -390,6 +405,10 @@ object IshaToolRouter {
         if (MCP_META_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(MCP_META_TOOLS)
         }
+        val hasExplicitVideoEditAction = EXPLICIT_VIDEO_EDIT_ACTION_PATTERN.matcher(clean).find()
+        if (!isComplaint && (!isCreativeVideoPrompt || hasExplicitVideoEditAction) && VIDEO_STUDIO_PATTERN.matcher(clean).find()) {
+            selectedNames.addAll(VIDEO_STUDIO_TOOLS)
+        }
         if (!isComplaint) {
             try {
                 selectedNames.addAll(com.aura.assistant.plugins.McpClientManager.matchToolsForPrompt(context, clean))
@@ -419,6 +438,7 @@ object IshaToolRouter {
                     EVERYDAY_COMMERCE_SOCIAL_TOOLS.contains(t) -> selectedNames.addAll(EVERYDAY_COMMERCE_SOCIAL_TOOLS)
                     SCREEN_INTERACTIVE_TOOLS.contains(t) -> selectedNames.addAll(SCREEN_INTERACTIVE_TOOLS)
                     CODE_AND_FILE_TOOLS.contains(t) -> selectedNames.addAll(CODE_AND_FILE_TOOLS)
+                    VIDEO_STUDIO_TOOLS.contains(t) -> selectedNames.addAll(VIDEO_STUDIO_TOOLS)
                 }
             }
 
