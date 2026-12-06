@@ -1329,11 +1329,12 @@ object IshaToolRegistry {
         // 69. Instagram Like Post / Reel
         toolsArray.add(createFunction(
             name = "instagram_like_post",
-            desc = "Like a post or reel on Instagram currently visible on screen or double-tap center. ALWAYS call when user asks to like an Instagram post or reel (e.g. 'ye post like karo', 'Instagram reel like karo', 'double tap kar do').",
-            params = mapOf("double_tap" to "boolean"),
+            desc = "Like a post or reel on Instagram (auto-opens Instagram Reels if needed and clicks the heart Like button directly — does NOT require any reel URL or ID). ALWAYS call when user asks to like an Instagram post or reel (e.g. 'ye post like karo', 'Instagram reel like karo', 'pahli reel ko like kro').",
+            params = mapOf("double_tap" to "boolean", "section" to "string"),
             required = emptyList(),
             paramDescriptions = mapOf(
-                "double_tap" to "true to execute rapid double-tap like gesture, false to click heart button"
+                "double_tap" to "false (recommended) to click the heart Like button directly without pausing Reels video; set true only if user explicitly says 'double tap'",
+                "section" to "Optional: set 'reels' if user specifically asked to like a reel so ISHA ensures the Reels tab is open first"
             )
         ))
 
@@ -1383,6 +1384,67 @@ object IshaToolRegistry {
             )
         ))
 
+        // 73b. Instagram User Search, Follow, Profile Videos Batch-Like & DM
+        toolsArray.add(createFunction(
+            name = "instagram_user_action",
+            desc = "Search any Instagram user ID/username, open their profile, Follow them, batch-like their profile videos/reels (up to max_videos), do BOTH follow+batch-like in one call ('follow_and_like'), or send a DM directly inside Instagram. ALWAYS call when user asks to search an Instagram ID, follow someone, follow and like their videos ('id search kr ke follow kre', 'follow karo aur sari videos like kre'), or message an Instagram user.",
+            params = mapOf(
+                "action" to "string",
+                "username" to "string",
+                "message" to "string",
+                "max_videos" to "integer"
+            ),
+            required = listOf("action"),
+            paramDescriptions = mapOf(
+                "action" to "One of 'follow_and_like', 'follow', 'open_profile', 'like_videos', 'send_dm', 'search'. Use 'follow_and_like' whenever user asks to follow AND like videos/posts.",
+                "username" to "Target Instagram username, handle, or display name to search",
+                "message" to "Message text when action is 'send_dm'",
+                "max_videos" to "Maximum profile videos/reels to like when action is 'like_videos' or 'follow_and_like' (default 6, max 15)"
+            )
+        ))
+
+        // 73c. Facebook Full App Control
+        toolsArray.add(createFunction(
+            name = "facebook_control",
+            desc = "Control Facebook app: open app/Reels, search users/pages, Follow/Add friend, Like posts/reels, Comment, Post updates, batch-like user videos, or Share posts/reels to WhatsApp. ALWAYS call for Facebook actions.",
+            params = mapOf(
+                "action" to "string",
+                "query" to "string",
+                "text" to "string",
+                "target_app" to "string",
+                "recipient" to "string",
+                "max_videos" to "integer"
+            ),
+            required = listOf("action"),
+            paramDescriptions = mapOf(
+                "action" to "'open', 'reels', 'search', 'follow', 'add_friend', 'like', 'comment', 'post', 'like_profile_videos', or 'share'",
+                "query" to "User name, page, or search query",
+                "text" to "Post or comment text",
+                "target_app" to "Target app when sharing (e.g. 'whatsapp')",
+                "recipient" to "Recipient contact when sharing",
+                "max_videos" to "Max videos to like on profile (default 5)"
+            )
+        ))
+
+        // 73d. Cross-App Social Reel / Video Share
+        toolsArray.add(createFunction(
+            name = "social_share_to_app",
+            desc = "Share an Instagram Reel/post, YouTube video/Short, or Facebook video/post directly to WhatsApp, Telegram, SMS, Email, or system share sheet (via Share -> Copy link / WhatsApp send). ALWAYS call when user says 'ye reel WhatsApp par bhej do', 'reel Kisi ko share karo', or 'YouTube video WhatsApp pe send karo'.",
+            params = mapOf(
+                "platform" to "string",
+                "target_app" to "string",
+                "recipient" to "string",
+                "message" to "string"
+            ),
+            required = listOf("target_app"),
+            paramDescriptions = mapOf(
+                "platform" to "'current' (default: currently open app), 'instagram', 'youtube', or 'facebook'",
+                "target_app" to "Destination app, e.g. 'whatsapp', 'telegram', 'sms', 'email'",
+                "recipient" to "Contact name or phone number to send to",
+                "message" to "Optional message note alongside shared reel/video link"
+            )
+        ))
+
         // 74. Universal Autonomous Millisecond UI & Knowledge Engine
         toolsArray.add(createFunction(
             name = "autonomous_ui_action",
@@ -1422,15 +1484,21 @@ object IshaToolRegistry {
         // 76. YouTube & Shorts Interaction
         toolsArray.add(createFunction(
             name = "youtube_interact",
-            desc = "Interact with active YouTube video or YouTube Shorts: 'like' (like video), 'subscribe' (subscribe to channel), 'skip_ad' (skip active ad), 'comment' (post comment), 'next_short' (scroll to next Short), 'prev_short' (previous Short). ALWAYS call for YouTube video/Shorts UI interaction.",
+            desc = "Full YouTube & Shorts automation: open app, search & play videos ('play'), like video ('like'), subscribe to channel ('subscribe'), skip ads ('skip_ad'), comment ('comment'), swipe Shorts ('next_short'/'prev_short'), or share current video to WhatsApp/other app ('share'). ALWAYS call for YouTube control.",
             params = mapOf(
                 "action" to "string",
-                "comment" to "string"
+                "query" to "string",
+                "comment" to "string",
+                "target_app" to "string",
+                "recipient" to "string"
             ),
             required = listOf("action"),
             paramDescriptions = mapOf(
-                "action" to "'like', 'subscribe', 'skip_ad', 'comment', 'next_short', or 'prev_short'",
-                "comment" to "Comment text if action is 'comment'"
+                "action" to "'open', 'search', 'play', 'shorts', 'like', 'subscribe', 'skip_ad', 'comment', 'next_short', 'prev_short', or 'share'",
+                "query" to "Video or channel search query when using 'search', 'play', 'like', or 'subscribe'",
+                "comment" to "Comment text if action is 'comment'",
+                "target_app" to "Target app when sharing (e.g. 'whatsapp')",
+                "recipient" to "Recipient contact when sharing"
             )
         ))
 
@@ -1522,13 +1590,19 @@ object IshaToolRegistry {
         // 82. Snapchat Control
         toolsArray.add(createFunction(
             name = "snapchat_control",
-            desc = "Control Snapchat: open camera to take a snap, switch to stories, or open chats. ALWAYS call when user asks to open Snapchat camera, stories, or chats.",
+            desc = "Full Snapchat automation: open camera/chats/stories/spotlight/map, search & add friends ('search_and_add'), send Snapchat chat message ('send_message'), like Spotlight ('like_spotlight'), or swipe next Spotlight ('next_spotlight').",
             params = mapOf(
-                "action" to "string"
+                "action" to "string",
+                "username" to "string",
+                "recipient" to "string",
+                "message" to "string"
             ),
             required = listOf("action"),
             paramDescriptions = mapOf(
-                "action" to "'camera', 'stories', or 'chats'"
+                "action" to "'open', 'camera', 'stories', 'chats', 'spotlight', 'map', 'search_and_add', 'send_message', 'like_spotlight', or 'next_spotlight'",
+                "username" to "Username to search & add when action is 'search_and_add'",
+                "recipient" to "Chat recipient when action is 'send_message'",
+                "message" to "Chat message text when action is 'send_message'"
             )
         ))
 
@@ -1718,7 +1792,7 @@ object IshaToolRegistry {
         // 94. Universal App Controller (Discover Installed Apps, Inspect & Operate Unfamiliar UIs)
         toolsArray.add(createFunction(
             name = "universal_app_control",
-            desc = "Universal App Controller to open any installed Android app, inspect clickable buttons and editable fields, tap UI elements, fill inputs, scroll, dismiss popups, verify screen transitions, and learn workflows for unfamiliar apps.",
+            desc = "Universal multi-step Android app controller for ANY app (Instagram, YouTube, Facebook, Snapchat, WhatsApp, Chrome, Zomato, settings, or any installed app). Launches app, returns visible clickable/editable controls on screen, taps buttons, types text + submits Search, scrolls, swipes, goes back, double-taps, and verifies screen transitions step-by-step.",
             params = mapOf(
                 "app_name" to "string",
                 "goal" to "string",
@@ -1729,9 +1803,9 @@ object IshaToolRegistry {
             ),
             required = listOf("goal"),
             paramDescriptions = mapOf(
-                "app_name" to "Optional target app name or package name to open first (e.g. 'Splitwise', 'IRCTC', 'Canva')",
+                "app_name" to "Optional target app name or package name to open first (e.g. 'Instagram', 'YouTube', 'Facebook', 'Snapchat', 'Splitwise')",
                 "goal" to "Clear description of what UI action to achieve",
-                "action" to "One of 'auto', 'inspect', 'tap', 'type', 'scroll', 'scroll_up'",
+                "action" to "One of 'auto', 'inspect', 'tap', 'type', 'type_and_submit', 'scroll', 'scroll_up', 'swipe_up', 'swipe_down', 'swipe_left', 'swipe_right', 'back', 'double_tap'",
                 "target_label" to "Exact or partial visible button/field label to match",
                 "input_text" to "Text to type when filling an input field",
                 "scroll_if_needed" to "Whether to scroll to locate hidden controls (default true)"
@@ -2339,133 +2413,15 @@ object IshaToolRegistry {
                     result.addProperty("message", "WhatsApp Settings ${if (section.isNotBlank()) "($section) " else ""}open kar di hai Boss!")
                 }
 
-                "instagram_like_post" -> {
-                    val a11y = IshaAccessibilityService.instance
-                    val activePkg = a11y?.rootInActiveWindow?.packageName?.toString() ?: ""
-                    val igActive = activePkg == "com.instagram.android" || activePkg == "com.instagram.lite"
-                    if (a11y == null || !isAnyInstagramInstalled(context) || !igActive) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Instagram screen active ya app installed nahi hai Boss.")
-                    } else {
-                        val success = a11y.armInstagramLike()
-                        result.addProperty("status", if (success) "success" else "error")
-                        result.addProperty("message", if (success) "Instagram post / reel like kar diya hai Boss! ❤️" else "Like button tap nahi ho paya Boss.")
-                    }
-                }
+                "instagram_like_post", "instagram_comment_post", "instagram_send_dm",
+                "instagram_post_story", "instagram_navigate", "instagram_user_action" ->
+                    executeInstagramTool(context, name, args, result)
 
-                "instagram_comment_post" -> {
-                    val comment = args.get("comment")?.asString ?: args.get("text")?.asString ?: ""
-                    val a11y = IshaAccessibilityService.instance
-                    if (comment.isBlank()) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Comment text missing hai Boss.")
-                    } else if (!isAnyInstagramInstalled(context)) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Instagram app is device par installed nahi hai Boss.")
-                    } else {
-                        a11y?.armInstagramComment(comment)
-                        result.addProperty("status", "success")
-                        result.addProperty("message", "Instagram post par comment: \"$comment\" post kar diya hai Boss! 💬")
-                    }
-                }
+                "facebook_control" ->
+                    com.aura.assistant.plugins.IshaSocialAppAgent.executeFacebookControl(context, args, result)
 
-                "instagram_send_dm" -> {
-                    val username = args.get("username")?.asString ?: args.get("contact")?.asString ?: ""
-                    val message = args.get("message")?.asString ?: args.get("text")?.asString ?: ""
-                    val a11y = IshaAccessibilityService.instance
-
-                    if (username.isBlank() || message.isBlank()) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Instagram DM ke liye username aur message dono chahiye Boss.")
-                    } else {
-                        val cleanUser = username.replace("@", "").trim()
-                        val dmUri = Uri.parse("https://ig.me/m/$cleanUser")
-                        val openedPkg = launchInstagramUriOrApp(context, dmUri)
-                        if (openedPkg == null) {
-                            result.addProperty("status", "error")
-                            result.addProperty("message", "Instagram app is device par installed nahi hai Boss.")
-                        } else {
-                            a11y?.armInstagramDM(cleanUser, message)
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "Instagram par @$cleanUser ko message: \"$message\" send kiya ja raha hai Boss! ✉️")
-                        }
-                    }
-                }
-
-                "instagram_post_story" -> {
-                    val caption = args.get("caption")?.asString ?: args.get("text")?.asString
-                    val mediaType = args.get("media_type")?.asString?.lowercase() ?: "text"
-                    val a11y = IshaAccessibilityService.instance
-
-                    if (mediaType.contains("screenshot") || mediaType.contains("photo")) {
-                        val uri = getLatestScreenshotOrImageUri(context)
-                        if (uri != null) {
-                            val storyIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
-                                setDataAndType(uri, "image/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            try {
-                                context.startActivity(storyIntent)
-                                result.addProperty("status", "success")
-                                result.addProperty("message", "Instagram story par media share kar diya gaya hai Boss! 📸")
-                                return result
-                            } catch (_: Exception) {}
-                        }
-                    }
-
-                    val cameraUri = Uri.parse("instagram://story-camera")
-                    val intent = Intent(Intent.ACTION_VIEW, cameraUri).apply {
-                        setPackage("com.instagram.android")
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    var opened = false
-                    try {
-                        context.startActivity(intent)
-                        opened = true
-                    } catch (_: Exception) {
-                        val launchIntent = context.packageManager.getLaunchIntentForPackage("com.instagram.android")
-                        if (launchIntent != null) {
-                            launchIntent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            try {
-                                context.startActivity(launchIntent)
-                                opened = true
-                            } catch (_: Exception) {}
-                        }
-                    }
-                    if (!opened) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Instagram app open nahi ho paaya Boss. Check karein ki Instagram installed hai.")
-                    } else {
-                        a11y?.armInstagramStory(caption)
-                        result.addProperty("status", "success")
-                        result.addProperty("message", "Instagram Story create karne ki action trigger kar di hai Boss! 🌟")
-                    }
-                }
-
-                "instagram_navigate" -> {
-                    val destination = args.get("destination")?.asString?.lowercase()?.trim() ?: "reels"
-                    val a11y = IshaAccessibilityService.instance
-                    val targetUri = when {
-                        destination.contains("reel") -> Uri.parse("instagram://reels")
-                        destination.contains("dm") || destination.contains("msg") -> Uri.parse("instagram://direct-inbox")
-                        destination.contains("explore") || destination.contains("search") -> Uri.parse("instagram://explore")
-                        destination.contains("profile") -> Uri.parse("instagram://profile")
-                        destination.contains("story") -> Uri.parse("instagram://story-camera")
-                        else -> null
-                    }
-                    val launchedPkg = launchInstagramUriOrApp(context, targetUri)
-                    if (launchedPkg == null) {
-                        result.addProperty("status", "error")
-                        result.addProperty("message", "Instagram app is phone mein installed nahi hai Boss.")
-                    } else {
-                        a11y?.armInstagramNavigate(destination)
-                        result.addProperty("status", "success")
-                        result.addProperty("destination", destination)
-                        result.addProperty("package", launchedPkg)
-                        result.addProperty("message", "Instagram ($launchedPkg) par $destination open kar diya gaya hai Boss! 📱")
-                    }
-                }
+                "social_share_to_app" ->
+                    com.aura.assistant.plugins.IshaSocialAppAgent.executeSocialShareToApp(context, args, result)
 
                 "autonomous_ui_action" -> {
                     val startTime = System.currentTimeMillis()
@@ -2552,116 +2508,7 @@ object IshaToolRegistry {
                 }
 
                 "youtube_interact" -> {
-                    val action = args.get("action")?.asString?.lowercase() ?: "open"
-                    val query = args.get("query")?.asString ?: args.get("search")?.asString ?: ""
-                    val comment = args.get("comment")?.asString ?: args.get("text")?.asString ?: ""
-                    val a11y = IshaAccessibilityService.instance
-                    val ytPkg = resolveAppPackage(context, "youtube") ?: "com.google.android.youtube"
-
-                    when (action) {
-                        "open" -> {
-                            val launchIntent = context.packageManager.getLaunchIntentForPackage(ytPkg)?.apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            if (launchIntent != null) {
-                                context.startActivity(launchIntent)
-                                result.addProperty("status", "success")
-                                result.addProperty("message", "YouTube open kar diya hai Boss! ▶️")
-                            } else {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                                context.startActivity(intent)
-                                result.addProperty("status", "success")
-                                result.addProperty("message", "YouTube browser me open kar diya hai Boss! ▶️")
-                            }
-                        }
-                        "search" -> {
-                            val searchUrl = "https://www.youtube.com/results?search_query=${URLEncoder.encode(query, "UTF-8")}"
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).apply {
-                                setPackage(ytPkg)
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            try {
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(searchUrl)).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                                context.startActivity(fallback)
-                            }
-                            if (query.isNotBlank()) a11y?.armAdaptiveSearch(query, listOf("search youtube", "search", "voice search"), "youtube")
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "YouTube par \"$query\" search kar diya hai Boss! ▶️")
-                        }
-                        "shorts" -> {
-                            val shortsUrl = "https://www.youtube.com/shorts"
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(shortsUrl)).apply {
-                                setPackage(ytPkg)
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                            }
-                            try {
-                                context.startActivity(intent)
-                            } catch (_: Exception) {
-                                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(shortsUrl)).apply {
-                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                }
-                                context.startActivity(fallback)
-                            }
-                            result.addProperty("status", "success")
-                            result.addProperty("message", "YouTube Shorts open kar diya hai Boss! 📱")
-                        }
-                        "like" -> {
-                            val success = a11y?.performYoutubeLike() ?: false
-                            result.addProperty("status", if (success) "success" else "error")
-                            result.addProperty("message", "YouTube video like kar diya hai Boss! 👍")
-                        }
-                        "subscribe" -> {
-                            val success = a11y?.performYoutubeSubscribe() ?: false
-                            result.addProperty("status", if (success) "success" else "error")
-                            result.addProperty("message", "YouTube channel subscribe kar diya hai Boss! 🔔")
-                        }
-                        "skip_ad" -> {
-                            val isYtForeground = a11y?.isYouTubeInForeground() ?: false
-                            if (!isYtForeground) {
-                                result.addProperty("status", "error")
-                                result.addProperty("message", "Screen par YouTube open nahi hai Boss! YouTube par video chalne aur skippable ad aane par hi skip kiya ja sakta hai.")
-                            } else {
-                                val success = a11y?.performYoutubeSkipAd() ?: false
-                                if (success) {
-                                    result.addProperty("status", "success")
-                                    result.addProperty("message", "YouTube advertisement skip kar diya gaya hai Boss! ⏭️")
-                                } else {
-                                    result.addProperty("status", "info")
-                                    result.addProperty("message", "YouTube screen par active hai, lekin abhi koi skippable ad button nahi mila Boss. (Ad unskippable ho sakta hai ya countdown chal raha ho).")
-                                }
-                            }
-                        }
-                        "comment" -> {
-                            if (comment.isNotBlank()) {
-                                a11y?.armYoutubeComment(comment)
-                                result.addProperty("status", "success")
-                                result.addProperty("message", "YouTube par comment: \"$comment\" post kar diya hai Boss! 💬")
-                            } else {
-                                result.addProperty("status", "error")
-                                result.addProperty("message", "YouTube comment text missing hai.")
-                            }
-                        }
-                        "next_short" -> {
-                            val success = a11y?.scrollVideo("down") ?: false
-                            result.addProperty("status", if (success) "success" else "error")
-                            result.addProperty("message", "Next YouTube Short par scroll kar diya hai Boss! 📱")
-                        }
-                        "prev_short" -> {
-                            val success = a11y?.scrollVideo("up") ?: false
-                            result.addProperty("status", if (success) "success" else "error")
-                            result.addProperty("message", "Previous YouTube Short par scroll kar diya hai Boss! 📱")
-                        }
-                        else -> {
-                            result.addProperty("status", "error")
-                            result.addProperty("message", "Unknown YouTube action: $action")
-                        }
-                    }
+                    com.aura.assistant.plugins.IshaSocialAppAgent.executeYoutubeAction(context, args, result)
                 }
 
                 "food_delivery_control" -> {
@@ -3154,19 +3001,7 @@ object IshaToolRegistry {
                 }
 
                 "snapchat_control" -> {
-                    val action = args.get("action")?.asString?.lowercase() ?: "camera"
-                    val a11y = IshaAccessibilityService.instance
-                    val snapPkg = resolveAppPackage(context, "snapchat") ?: "com.snapchat.android"
-
-                    val launchIntent = context.packageManager.getLaunchIntentForPackage(snapPkg)?.apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                    }
-                    if (launchIntent != null) {
-                        try { context.startActivity(launchIntent) } catch (_: Exception) {}
-                    }
-                    a11y?.armSnapchatAction(action)
-                    result.addProperty("status", "success")
-                    result.addProperty("message", "Snapchat $action open kar diya hai Boss! 👻")
+                    com.aura.assistant.plugins.IshaSocialAppAgent.executeSnapchatControl(context, args, result)
                 }
 
                 "browser_control" -> {
@@ -6765,7 +6600,7 @@ object IshaToolRegistry {
      * Looks up a phone number in the device's local Contacts database.
      * Returns the contact display name if found, null otherwise.
      */
-    private fun lookupLocalContact(context: Context, phoneNumber: String): String? {
+    internal fun lookupLocalContact(context: Context, phoneNumber: String): String? {
         return try {
             val uri = android.net.Uri.withAppendedPath(
                 android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
@@ -8552,6 +8387,14 @@ object IshaToolRegistry {
         }
     }
 
+    internal suspend fun sendWhatsappDirect(context: Context, contact: String, message: String, result: JsonObject) {
+        val args = JsonObject().apply {
+            addProperty("contact_name", contact)
+            addProperty("message", message)
+        }
+        executeSendWhatsappTool(context, args, result)
+    }
+
     /** Polls Accessibility pre-filled WhatsApp send state briefly so ExecutionVerifier observes real Send completion. */
     private suspend fun awaitWhatsappPrefillSendState(a11y: IshaAccessibilityService): String {
         withTimeoutOrNull(4_500L) {
@@ -8588,6 +8431,224 @@ object IshaToolRegistry {
             } catch (_: Exception) {}
         }
         return null
+    }
+
+    /** Executes Instagram navigation, like, comment, DM, and story flows outside the main executeTool switch. */
+    private suspend fun executeInstagramTool(
+        context: Context,
+        name: String,
+        args: JsonObject,
+        result: JsonObject
+    ) {
+        val a11y = IshaAccessibilityService.instance
+        when (name) {
+            "instagram_user_action" -> {
+                com.aura.assistant.plugins.IshaSocialAppAgent.executeInstagramUserAction(context, args, result)
+            }
+
+            "instagram_navigate" -> {
+                val destination = args.get("destination")?.asString?.lowercase()?.trim() ?: "reels"
+                val targetUri = when {
+                    destination.contains("reel") -> Uri.parse("instagram://reels")
+                    destination.contains("dm") || destination.contains("msg") -> Uri.parse("instagram://direct-inbox")
+                    destination.contains("explore") || destination.contains("search") -> Uri.parse("instagram://explore")
+                    destination.contains("profile") -> Uri.parse("instagram://profile")
+                    destination.contains("story") -> Uri.parse("instagram://story-camera")
+                    else -> null
+                }
+                val launchedPkg = launchInstagramUriOrApp(context, targetUri)
+                if (launchedPkg == null) {
+                    result.addProperty("status", "error")
+                    result.addProperty("message", "Instagram app is phone mein installed nahi hai Boss.")
+                    return
+                }
+                var planVerified = false
+                if (a11y != null) {
+                    a11y.armInstagramNavigate(destination)
+                    withTimeoutOrNull(12_000L) {
+                        while (a11y.lastPlanStatus == "pending") {
+                            if (destination.contains("reel") && a11y.isInstagramReelsVisible()) break
+                            delay(250L)
+                        }
+                    }
+                    planVerified = a11y.lastPlanStatus == "success" ||
+                        (destination.contains("reel") && a11y.isInstagramReelsVisible())
+                }
+                result.addProperty("status", "success")
+                result.addProperty("destination", destination)
+                result.addProperty("package", launchedPkg)
+                result.addProperty("plan_verified", planVerified)
+                if (destination.contains("reel")) {
+                    result.addProperty("reels_confirmed", planVerified)
+                }
+                result.addProperty(
+                    "message",
+                    if (planVerified) "Instagram ($launchedPkg) par $destination open ho gaya hai Boss! 📱"
+                    else "Instagram ($launchedPkg) open kar diya gaya hai Boss."
+                )
+            }
+
+            "instagram_like_post" -> {
+                if (a11y == null || !isAnyInstagramInstalled(context)) {
+                    result.addProperty("status", "error")
+                    result.addProperty("message", "Instagram screen active ya app installed nahi hai Boss.")
+                    return
+                }
+                fun isIgForeground(): Boolean {
+                    val activePkg = a11y.rootInActiveWindow?.packageName?.toString()?.lowercase()
+                        ?: a11y.lastObservedForegroundPackage
+                        ?: ""
+                    return activePkg == "com.instagram.android" || activePkg == "com.instagram.lite"
+                }
+
+                withTimeoutOrNull(2_000L) {
+                    while (!isIgForeground()) delay(200L)
+                }
+
+                val wantsReels = args.get("section")?.asString?.contains("reel", ignoreCase = true) == true
+                // Auto-open Instagram / switch to Reels if invoked from chat or Home feed for a reel like.
+                if (!isIgForeground()) {
+                    val launchedPkg = launchInstagramUriOrApp(context, Uri.parse("instagram://reels"))
+                    if (launchedPkg == null) {
+                        result.addProperty("status", "error")
+                        result.addProperty("message", "Instagram open nahi ho paya Boss.")
+                        return
+                    }
+                    a11y.armInstagramNavigate("reels")
+                    withTimeoutOrNull(12_000L) {
+                        while (a11y.lastPlanStatus == "pending") {
+                            if (a11y.isInstagramReelsVisible() && a11y.findInstagramLikeNode() != null) break
+                            delay(250L)
+                        }
+                    }
+                } else if (wantsReels && !a11y.isInstagramReelsVisible()) {
+                    a11y.armInstagramNavigate("reels")
+                    withTimeoutOrNull(10_000L) {
+                        while (a11y.lastPlanStatus == "pending") {
+                            if (a11y.isInstagramReelsVisible() && a11y.findInstagramLikeNode() != null) break
+                            delay(250L)
+                        }
+                    }
+                }
+
+                if (a11y.lastPlanStatus == "pending") {
+                    withTimeoutOrNull(8_000L) {
+                        while (a11y.lastPlanStatus == "pending") {
+                            if (a11y.isInstagramReelsVisible() && a11y.findInstagramLikeNode() != null) break
+                            delay(250L)
+                        }
+                    }
+                }
+                delay(750L)
+
+                var foundLikeNode = a11y.findInstagramLikeNode()
+                if (foundLikeNode == null) {
+                    withTimeoutOrNull(3_000L) {
+                        while (foundLikeNode == null) {
+                            delay(250L)
+                            foundLikeNode = a11y.findInstagramLikeNode()
+                        }
+                    }
+                }
+                val targetLikeNode = foundLikeNode
+
+                if (targetLikeNode != null && a11y.isInstagramLikeNodeSelected(targetLikeNode)) {
+                    result.addProperty("status", "success")
+                    result.addProperty("like_verified", true)
+                    result.addProperty("already_liked", true)
+                    result.addProperty("message", "Ye Instagram reel pehle se hi liked hai Boss! ❤️")
+                    return
+                }
+
+                var likedConfirmed = false
+                if (targetLikeNode != null) {
+                    a11y.clickNodeOrTap(targetLikeNode)
+                    delay(650L)
+                    var freshNode = a11y.findInstagramLikeNode()
+                    likedConfirmed = freshNode != null && a11y.isInstagramLikeNodeSelected(freshNode)
+                    if (!likedConfirmed) {
+                        val rect = android.graphics.Rect()
+                        targetLikeNode.getBoundsInScreen(rect)
+                        if (!rect.isEmpty && rect.width() > 0 && rect.height() > 0) {
+                            a11y.performTap(rect.exactCenterX(), rect.exactCenterY())
+                            delay(650L)
+                            freshNode = a11y.findInstagramLikeNode()
+                            likedConfirmed = freshNode != null && a11y.isInstagramLikeNodeSelected(freshNode)
+                        }
+                    }
+                } else {
+                    a11y.performInstagramCenterDoubleTap()
+                    delay(700L)
+                    val afterTapNode = a11y.findInstagramLikeNode()
+                    likedConfirmed = afterTapNode != null && a11y.isInstagramLikeNodeSelected(afterTapNode)
+                }
+
+                if (likedConfirmed) {
+                    result.addProperty("status", "success")
+                    result.addProperty("like_verified", true)
+                    result.addProperty("message", "Instagram reel like kar diya hai Boss! ❤️")
+                } else {
+                    result.addProperty("status", "error")
+                    result.addProperty("like_verified", false)
+                    result.addProperty("message", "Instagram reel par like confirm nahi ho paya Boss — check karein ki reel load aur account logged-in ho.")
+                }
+            }
+
+            "instagram_comment_post" -> {
+                val comment = args.get("comment")?.asString ?: args.get("text")?.asString ?: ""
+                if (comment.isBlank()) {
+                    result.addProperty("status", "error")
+                    result.addProperty("message", "Comment text missing hai Boss.")
+                } else if (!isAnyInstagramInstalled(context)) {
+                    result.addProperty("status", "error")
+                    result.addProperty("message", "Instagram app is device par installed nahi hai Boss.")
+                } else {
+                    a11y?.armInstagramComment(comment)
+                    result.addProperty("status", "success")
+                    result.addProperty("message", "Instagram post par comment: \"$comment\" post kar diya hai Boss! 💬")
+                }
+            }
+
+            "instagram_send_dm" -> {
+                val dmArgs = JsonObject().apply {
+                    addProperty("action", "send_dm")
+                    addProperty("username", args.get("username")?.asString ?: args.get("contact")?.asString ?: "")
+                    addProperty("message", args.get("message")?.asString ?: args.get("text")?.asString ?: "")
+                }
+                com.aura.assistant.plugins.IshaSocialAppAgent.executeInstagramUserAction(context, dmArgs, result)
+            }
+
+            "instagram_post_story" -> {
+                val caption = args.get("caption")?.asString ?: args.get("text")?.asString
+                val mediaType = args.get("media_type")?.asString?.lowercase() ?: "text"
+                if (mediaType.contains("screenshot") || mediaType.contains("photo")) {
+                    val uri = getLatestScreenshotOrImageUri(context)
+                    if (uri != null) {
+                        val storyIntent = Intent("com.instagram.share.ADD_TO_STORY").apply {
+                            setDataAndType(uri, "image/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        try {
+                            context.startActivity(storyIntent)
+                            result.addProperty("status", "success")
+                            result.addProperty("message", "Instagram story par media share kar diya gaya hai Boss! 📸")
+                            return
+                        } catch (_: Exception) {}
+                    }
+                }
+
+                val launchedPkg = launchInstagramUriOrApp(context, Uri.parse("instagram://story-camera"))
+                if (launchedPkg == null) {
+                    result.addProperty("status", "error")
+                    result.addProperty("message", "Instagram app open nahi ho paaya Boss. Check karein ki Instagram installed hai.")
+                } else {
+                    a11y?.armInstagramStory(caption)
+                    result.addProperty("status", "success")
+                    result.addProperty("message", "Instagram Story create karne ki action trigger kar di hai Boss! 🌟")
+                }
+            }
+        }
     }
 
     private suspend fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {

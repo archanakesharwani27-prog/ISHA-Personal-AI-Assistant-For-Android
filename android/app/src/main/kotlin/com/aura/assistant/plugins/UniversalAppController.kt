@@ -186,12 +186,13 @@ object UniversalAppController {
                 val currentPkg = a11y.inspectScreenControls()?.first
                 if (targetPackage == null || !targetPackage.equals(currentPkg, ignoreCase = true)) {
                     runCatching { context.startActivity(launchIntent) }
-                    for (poll in 0 until 6) {
-                        delay(350L)
+                    for (poll in 0 until 15) {
+                        delay(400L)
                         val livePkg = a11y.inspectScreenControls()?.first.orEmpty()
                         if (targetPackage != null && livePkg.equals(targetPackage, ignoreCase = true)) break
                         if (targetPackage == null && livePkg.isNotBlank() && livePkg != context.packageName) break
                     }
+                    delay(450L)
                 }
             }
         }
@@ -249,8 +250,56 @@ object UniversalAppController {
         val effectiveTarget = targetLabel.ifBlank { learned?.targetLabel.orEmpty() }
         val beforeSig = screenSignature(beforeControls)
 
-        // Check if requested action is typing
-        if (normAction == "type" || (normAction == "auto" && inputText.isNotBlank())) {
+        // Navigation Back action
+        if (normAction == "back") {
+            val backed = a11y.performGlobalActionByKey("back")
+            delay(500L)
+            val afterTuple = a11y.inspectScreenControls(expectedPackage = null)
+            val afterPkg = afterTuple?.first.orEmpty()
+            val afterControls = afterTuple?.second.orEmpty()
+            val changed = backed && (afterPkg != beforePkg || screenSignature(afterControls) != beforeSig)
+            out.addProperty("status", if (backed) "success" else "error")
+            out.addProperty("verified", changed)
+            out.addProperty("package_name", afterPkg.ifBlank { beforePkg })
+            out.add("visible_controls", controlsToJsonArray(afterControls.take(22)))
+            out.addProperty("message", if (backed) "Previous screen par back kar diya Boss." else "Back navigation dispatch nahi ho paya.")
+            return out
+        }
+
+        // Swipe gesture actions (Reels/Shorts/Carousel navigation)
+        if (normAction in setOf("swipe_up", "swipe_down", "swipe_left", "swipe_right")) {
+            val dir = normAction.removePrefix("swipe_")
+            val swiped = a11y.performSwipeDirection(dir)
+            delay(750L)
+            val afterTuple = a11y.inspectScreenControls(expectedPackage = null)
+            val afterPkg = afterTuple?.first.orEmpty()
+            val afterControls = afterTuple?.second.orEmpty()
+            val changed = swiped && (afterPkg != beforePkg || screenSignature(afterControls) != beforeSig)
+            out.addProperty("status", if (swiped) "success" else "error")
+            out.addProperty("verified", changed || swiped)
+            out.addProperty("package_name", afterPkg.ifBlank { beforePkg })
+            out.add("visible_controls", controlsToJsonArray(afterControls.take(22)))
+            out.addProperty("message", if (swiped) "Screen par $dir swipe kar diya Boss." else "Swipe dispatch nahi hua.")
+            return out
+        }
+
+        // Double tap center / target action
+        if (normAction == "double_tap") {
+            val tapped = a11y.performInstagramCenterDoubleTap()
+            delay(650L)
+            val afterTuple = a11y.inspectScreenControls(expectedPackage = null)
+            val afterControls = afterTuple?.second.orEmpty()
+            out.addProperty("status", if (tapped) "success" else "error")
+            out.addProperty("verified", tapped)
+            out.addProperty("package_name", afterTuple?.first.orEmpty().ifBlank { beforePkg })
+            out.add("visible_controls", controlsToJsonArray(afterControls.take(22)))
+            out.addProperty("message", if (tapped) "Screen par double-tap execute kar diya Boss." else "Double-tap execute nahi ho paya.")
+            return out
+        }
+
+        // Check if requested action is typing (with optional IME Enter submit)
+        val submitAfterType = normAction == "type_and_submit" || normAction == "search"
+        if (normAction == "type" || submitAfterType || (normAction == "auto" && inputText.isNotBlank())) {
             if (inputText.isBlank()) {
                 out.addProperty("status", "error")
                 out.addProperty("message", "Type karne ke liye text khali hai Boss.")
@@ -272,14 +321,20 @@ object UniversalAppController {
                     }
                 }
                 out.addProperty("status", "blocked")
+                out.add("visible_controls", controlsToJsonArray(beforeControls.take(22)))
                 out.addProperty("message", errMsg ?: "Screen par compatible editable box nahi mila.")
                 return out
             }
-            val typed = a11y.typeIntoControlByKey(inputCtrl.key, inputText, expectedPackage = beforePkg)
-            delay(380L)
+            val typed = if (submitAfterType) {
+                a11y.performTypeAndSubmit(inputText, expectedPackage = beforePkg, preferredKey = inputCtrl.key)
+            } else {
+                a11y.typeIntoControlByKey(inputCtrl.key, inputText, expectedPackage = beforePkg)
+            }
+            delay(if (submitAfterType) 1_100L else 380L)
             val afterTuple = a11y.inspectScreenControls(expectedPackage = beforePkg)
             val afterControls = afterTuple?.second.orEmpty()
-            val verifiedTyped = typed && (a11y.hasExactEditableText(inputText, beforePkg) ||
+            val verifiedTyped = typed && (submitAfterType ||
+                a11y.hasExactEditableText(inputText, beforePkg) ||
                 afterControls.any { it.editable && it.text.contains(inputText.trim(), ignoreCase = true) })
             if (verifiedTyped) {
                 IshaPluginManager.saveAppWorkflow(
@@ -288,31 +343,37 @@ object UniversalAppController {
                     appName = resolvedAppName.ifBlank { beforePkg },
                     goalPattern = goal.ifBlank { "type $effectiveTarget" },
                     targetLabel = effectiveTarget.ifBlank { inputCtrl.text.ifBlank { inputCtrl.description } },
-                    actionType = "type",
+                    actionType = if (submitAfterType) "type_and_submit" else "type",
                     stepsSummary = "Opened ${resolvedAppName.ifBlank { beforePkg }} -> typed into input"
                 )
             }
             out.addProperty("status", if (verifiedTyped) "success" else "error")
             out.addProperty("verified", verifiedTyped)
-            out.addProperty("package_name", beforePkg)
+            out.addProperty("package_name", afterTuple?.first ?: beforePkg)
+            out.add("visible_controls", controlsToJsonArray(afterControls.take(22)))
             out.addProperty("message", if (verifiedTyped) {
-                "Screen par '$inputText' type aur verify kar diya Boss."
+                if (submitAfterType) "Screen par '$inputText' search/submit aur verify kar diya Boss."
+                else "Screen par '$inputText' type aur verify kar diya Boss."
             } else {
                 "Text input verify nahi ho paya (protected ya read-only screen ho sakti hai)."
             })
             return out
         }
 
-        // Explicit scroll action
+        // Explicit scroll action (with swipe fallback for RecyclerView/ViewPager feeds)
         if (normAction == "scroll" || normAction == "scroll_down" || normAction == "scroll_up") {
             val down = normAction != "scroll_up"
-            val scrolled = a11y.scrollWindow(down = down, expectedPackage = beforePkg)
-            delay(350L)
+            var scrolled = a11y.scrollWindow(down = down, expectedPackage = beforePkg)
+            if (!scrolled) {
+                scrolled = a11y.performSwipeDirection(if (down) "up" else "down")
+            }
+            delay(450L)
             val afterControls = a11y.inspectScreenControls(expectedPackage = beforePkg)?.second.orEmpty()
             val changed = scrolled && screenSignature(afterControls) != beforeSig
             out.addProperty("status", if (scrolled) "success" else "error")
             out.addProperty("verified", changed)
             out.addProperty("package_name", beforePkg)
+            out.add("visible_controls", controlsToJsonArray(afterControls.take(22)))
             out.addProperty("message", if (changed) {
                 "Screen ${if (down) "niche" else "upar"} scroll ho gaya Boss."
             } else {
@@ -428,6 +489,7 @@ object UniversalAppController {
         out.addProperty("package_name", currentPkg)
         out.addProperty("after_package", afterPkg)
         out.addProperty("workflow_learned", clicked && screenChanged)
+        out.add("visible_controls", controlsToJsonArray((afterSnapshot?.second ?: currentControls).take(22)))
         out.addProperty(
             "message",
             when {

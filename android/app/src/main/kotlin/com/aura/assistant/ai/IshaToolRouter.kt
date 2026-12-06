@@ -167,6 +167,9 @@ object IshaToolRouter {
         "instagram_send_dm",
         "instagram_post_story",
         "instagram_navigate",
+        "instagram_user_action",
+        "facebook_control",
+        "social_share_to_app",
         "telegram_action",
         "twitter_control",
         "snapchat_control",
@@ -247,7 +250,7 @@ object IshaToolRouter {
     // ── 3. Regex Patterns for Instant Intent Classification (<1ms) ───────────────
 
     private val CHAINING_PATTERN = Pattern.compile(
-        "\\b(aur|then|uske baad|phir|fir|also|dono|teeno|and|pehle.*phir|pehle.*fir)\\b",
+        "\\b(aur|aut|then|uske baad|phir|fir|also|dono|teeno|and|pehle.*phir|pehle.*fir)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -302,7 +305,7 @@ object IshaToolRouter {
     )
 
     private val EVERYDAY_COMMERCE_SOCIAL_PATTERN = Pattern.compile(
-        "\\b(instagram|insta|reel|reels|dm|telegram|twitter|tweet|snapchat|zomato|swiggy|khana|food|order track|uber|ola|rapido|cab|ride|book ride|amazon|flipkart|shopping|product|cart|gpay|phonepe|paytm|upi|qr scan|scan qr|paise bhejo|send money|bank balance|workflow)\\b",
+        "\\b(instagram|insta|reel|reels|dm|facebook|fb|snapchat|snap|spotlight|youtube|yt|follow|unfollow|subscribe|like|likes|comment|comments|profile|id search|id open|telegram|twitter|tweet|zomato|swiggy|khana|food|order track|uber|ola|rapido|cab|ride|book ride|amazon|flipkart|shopping|product|cart|gpay|phonepe|paytm|upi|qr scan|scan qr|paise bhejo|send money|bank balance|workflow)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -395,6 +398,14 @@ object IshaToolRouter {
         }
         if (!isComplaint && EVERYDAY_COMMERCE_SOCIAL_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(EVERYDAY_COMMERCE_SOCIAL_TOOLS)
+            selectedNames.add("universal_app_control")
+            selectedNames.add("analyze_screen_vision")
+            if (clean.contains(Regex("\\b(youtube|yt|shorts|subscribe)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("youtube_interact")
+            }
+            if (clean.contains(Regex("\\b(whatsapp|share|bhej|bhejo|send)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("send_whatsapp")
+            }
         }
         if (SCREEN_INTERACTIVE_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(SCREEN_INTERACTIVE_TOOLS)

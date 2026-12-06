@@ -72,6 +72,73 @@ class OpenRouterClient(
             nvidiaCooldownUntilMs = 0L
             unavailableModels.clear()
         }
+
+        internal val COMPOSITE_WORKFLOW_TOOLS = setOf(
+            "play_youtube",
+            "play_media",
+            "instagram_like_post",
+            "instagram_user_action",
+            "facebook_control",
+            "youtube_interact",
+            "snapchat_control",
+            "social_share_to_app",
+            "instagram_send_dm",
+            "send_whatsapp",
+            "send_email",
+            "navigate_maps"
+        )
+
+        /**
+         * Returns true ONLY when the prompt clearly asks for another independent
+         * action/domain that has not yet been satisfied by [records].
+         */
+        internal fun hasIndependentFollowUpClause(
+            prompt: String,
+            records: List<TurnToolRecord>
+        ): Boolean {
+            if (records.isEmpty()) return true
+            val p = prompt.lowercase()
+            val hasConjunction = p.contains(",") || p.contains(
+                Regex("\\b(aur|aut|and|then|uske baad|phir|fir|also)\\b", RegexOption.IGNORE_CASE)
+            )
+            if (!hasConjunction) return false
+
+            val executedNames = records.filter { it.status == "success" }.map { it.toolName }.toSet()
+            if (executedNames.isEmpty()) return true
+
+            val needsUtilityFollowUp = p.contains(
+                Regex("\\b(torch|flash|flashlight|wifi|bluetooth|volume|brightness|dnd|silent|alarm|timer|call|email|gmail|maps|navigate|battery|screenshot|settings|calculator)\\b")
+            ) && executedNames.none {
+                it.startsWith("set_") || it.contains("alarm") || it.contains("timer") ||
+                    it.contains("call") || it == "send_email" || it == "navigate_maps" ||
+                    it == "get_battery_status" || it == "take_screenshot" ||
+                    it == "universal_app_control" || it == "open_app"
+            }
+            if (needsUtilityFollowUp) return true
+
+            val needsSeparateMessaging = p.contains(Regex("\\b(whatsapp|wa|sms|text message)\\b")) &&
+                executedNames.none { it == "social_share_to_app" || it == "send_whatsapp" || it == "send_sms" || it == "chat_on_whatsapp" }
+            if (needsSeparateMessaging) return true
+
+            val asksFollow = p.contains(Regex("\\bfollow\\b"))
+            val asksBatchLike = p.contains(Regex("\\b(like|pasand)\\b"))
+            if (p.contains(Regex("\\b(instagram|insta)\\b")) && asksFollow && asksBatchLike) {
+                val combinedFollowAndLikeDone = records.any { r ->
+                    r.status == "success" && r.toolName == "instagram_user_action" &&
+                        r.payloadJson.contains("follow_verified") && r.payloadJson.contains("liked_count")
+                }
+                val igActionsCount = records.count {
+                    it.status == "success" && (it.toolName == "instagram_user_action" || it.toolName == "instagram_like_post")
+                }
+                if (!combinedFollowAndLikeDone && igActionsCount < 2) return true
+            }
+
+            if (p.contains(Regex("\\byoutube\\b")) && executedNames.none { it == "play_youtube" || it == "youtube_interact" }) return true
+            if (p.contains(Regex("\\b(facebook|fb)\\b")) && executedNames.none { it == "facebook_control" }) return true
+            if (p.contains(Regex("\\b(snapchat|snap)\\b")) && executedNames.none { it == "snapchat_control" }) return true
+
+            return false
+        }
     }
 
     private val httpClient = customHttpClient ?: OkHttpClient.Builder()
@@ -262,6 +329,9 @@ class OpenRouterClient(
                 toolName.startsWith("play_") || toolName.startsWith("write_") ||
                 toolName.startsWith("remember_") || toolName.startsWith("forget_") ||
                 toolName.startsWith("screen_") || toolName.startsWith("mcp_") ||
+                toolName.startsWith("instagram_") || toolName.startsWith("facebook_") ||
+                toolName.startsWith("youtube_") || toolName.startsWith("snapchat_") ||
+                toolName.startsWith("social_") ||
                 toolName in setOf(
                     "make_call", "accept_call", "decline_call", "edit_video",
                     "universal_app_control", "find_and_tap", "autonomous_ui_action",
@@ -469,8 +539,13 @@ class OpenRouterClient(
     ): String = withContext(Dispatchers.IO) {
         val messagesArray = buildMessagesArray(systemPrompt, history, prompt)
         val isMultiStepPrompt = prompt.contains(
-            Regex("\\b(aur|then|uske baad|phir|fir|also|and|bhejo|send|share|kar ke|karke|krke)\\b", RegexOption.IGNORE_CASE)
-        ) || prompt.contains(",")
+            Regex("\\b(aur|aut|then|uske baad|phir|fir|also|and|bhejo|send|share|kar ke|karke|krke)\\b", RegexOption.IGNORE_CASE)
+        ) || prompt.contains(",") || prompt.contains(
+            Regex("\\b(open|kholo|khol|launch|start|jao|chalo|chalao)\\b.*\\b(like|comment|dm|message|reply|follow|share|post|scroll|tap|click|search|type|play|reel|reels|subscribe|videos|sari|sabhi)\\b", RegexOption.IGNORE_CASE)
+        )
+        val isInteractiveAppPrompt = prompt.contains(
+            Regex("\\b(instagram|insta|youtube|yt|facebook|fb|snapchat|snap|reel|reels|follow|subscribe|like|comment|dm|profile|share|universal|screen|tap|click|scroll|swipe|videos|sari|sabhi)\\b", RegexOption.IGNORE_CASE)
+        )
 
         var lastException: Exception? = null
 
@@ -487,7 +562,7 @@ class OpenRouterClient(
                     })
                 }
                 var step = 0
-                val maxToolSteps = 3
+                val maxToolSteps = if (isMultiStepPrompt || isInteractiveAppPrompt) 12 else 4
                 var executedToolCount = 0
 
                 while (step < maxToolSteps) {
@@ -555,7 +630,13 @@ class OpenRouterClient(
                         for ((command, toolResult) in results) {
                             val toolName = command.name
                             val callId = command.id
-                            if (toolName in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "get_screen_context", "read_notifications")) {
+                            if (toolName in setOf(
+                                    "chat_on_whatsapp", "take_screenshot", "open_camera", "get_screen_context",
+                                    "read_notifications", "instagram_navigate", "universal_app_control",
+                                    "analyze_screen_vision", "find_and_tap", "screen_scroll", "read_screen_text"
+                                ) ||
+                                (toolName == "open_app" && (isMultiStepPrompt || isInteractiveAppPrompt))
+                            ) {
                                 needsFollowUpStep = true
                             }
 
@@ -568,7 +649,13 @@ class OpenRouterClient(
                             activeMessages.add(toolRespMsg)
                         }
 
-                        if (results.all { it.second.get("status")?.asString == "success" } && step < maxToolSteps && (isMultiStepPrompt || needsFollowUpStep)) {
+                        val shouldContinueAfterSuccess = results.all { it.second.get("status")?.asString == "success" } &&
+                            step < maxToolSteps &&
+                            (needsFollowUpStep ||
+                                (isMultiStepPrompt &&
+                                    (results.none { it.first.name in COMPOSITE_WORKFLOW_TOOLS } ||
+                                        hasIndependentFollowUpClause(prompt, turnState.records))))
+                        if (shouldContinueAfterSuccess) {
                             // Continue loop so the model retains `tools` and can chain next step cleanly
                             continue
                         }
@@ -645,7 +732,7 @@ class OpenRouterClient(
                                     Log.w(TAG, "Fast LLM hallucinated action without tool execution: $content")
                                     throw IllegalStateException("Fast LLM hallucinated action narrative without calling tool")
                                 }
-                            } else if (executedToolCount == 0 && seededPriorTools && isMultiStepPrompt && turnState.executedBySig.size < 2) {
+                            } else if (executedToolCount == 0 && seededPriorTools && isMultiStepPrompt && turnState.executedBySig.size < 2 && hasIndependentFollowUpClause(prompt, turnState.records)) {
                                 Log.w(TAG, "Fallback model $model skipped remaining tool call on compound prompt after partial prior execution; failing over.")
                                 throw IllegalStateException("Fallback model skipped remaining tool on compound prompt")
                             }
@@ -660,7 +747,10 @@ class OpenRouterClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Model $model tool execution error: ${e.message}")
                 val fallbackSummary = turnState.joinedSummary()
-                if (turnState.sideEffectExecuted && !isMultiStepPrompt && !fallbackSummary.isNullOrBlank()) {
+                val singleCompositeSatisfied = turnState.records.any {
+                    it.status == "success" && it.toolName in COMPOSITE_WORKFLOW_TOOLS
+                } && !hasIndependentFollowUpClause(prompt, turnState.records)
+                if (turnState.sideEffectExecuted && (!isMultiStepPrompt || singleCompositeSatisfied) && !fallbackSummary.isNullOrBlank()) {
                     Log.w(TAG, "Side-effecting single-step tool already succeeded before model/provider failure; returning verified summary directly.")
                     callback.onToken(fallbackSummary)
                     callback.onComplete(fallbackSummary)

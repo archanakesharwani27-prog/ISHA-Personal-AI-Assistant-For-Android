@@ -617,4 +617,257 @@ class PersonalAssistantCapabilitiesTest {
         }
         assertEquals("Contradiction guard must return real verified tool result", "15 videos mile: sample_video.mp4 (2.497s)", answerB)
     }
+
+    @Test
+    fun `instagram_navigate and instagram_like_post enforce explicit verification contracts`() {
+        val dummyContext = ContextWrapper(null)
+        val navVerified = ExecutionVerifier.verify(
+            dummyContext,
+            "instagram_navigate",
+            JsonObject().apply { addProperty("destination", "reels") },
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("reels_confirmed", true)
+                addProperty("message", "Instagram (com.instagram.android) par reels open ho gaya hai Boss!")
+            }
+        )
+        assertTrue(navVerified.verified)
+        assertEquals("a11y_instagram_nav_verified", navVerified.method)
+
+        val navUninstalled = ExecutionVerifier.verify(
+            dummyContext,
+            "instagram_navigate",
+            JsonObject().apply { addProperty("destination", "reels") },
+            JsonObject().apply {
+                addProperty("status", "error")
+                addProperty("message", "Instagram app is phone mein installed nahi hai Boss.")
+            }
+        )
+        assertFalse(navUninstalled.verified)
+        assertEquals("execution_status_check", navUninstalled.method)
+
+        val likeVerified = ExecutionVerifier.verify(
+            dummyContext,
+            "instagram_like_post",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("like_verified", true)
+                addProperty("message", "Instagram reel like kar diya hai Boss!")
+            }
+        )
+        assertTrue(likeVerified.verified)
+        assertEquals("a11y_instagram_like_verified", likeVerified.method)
+
+        val likeUnconfirmed = ExecutionVerifier.verify(
+            dummyContext,
+            "instagram_like_post",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("like_verified", false)
+            }
+        )
+        assertFalse(likeUnconfirmed.verified)
+        assertEquals("dispatch_only", likeUnconfirmed.method)
+    }
+
+    @Test
+    fun openRouterClientChainsStep2WhenPromptHasAutTypoAndInstagramLikeFollowUp() = runBlocking {
+        val dummyContext = ContextWrapper(null)
+        val callback = object : ChatStreamCallback {
+            override fun onToken(chunk: String) {}
+            override fun onToolExecution(toolName: String, args: String, result: String) {}
+            override fun onComplete(fullText: String) {}
+            override fun onError(errorMessage: String) {}
+        }
+        val called = mutableListOf<String>()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val bodyStr = okio.Buffer().apply { req.body?.writeTo(this) }.readUtf8()
+            val json = JsonParser.parseString(bodyStr).asJsonObject
+            val msgs = json.getAsJsonArray("messages").toString()
+            val stream = json.get("stream")?.asBoolean == true
+            if (stream) {
+                val sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Instagram open karke pahli reel like kar di hai Boss!\"}}]}\n\ndata: [DONE]\n\n"
+                return@Interceptor Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            val resp = when {
+                !msgs.contains("\"role\":\"tool\"") ->
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"ig1","type":"function","function":{"name":"open_app","arguments":"{\"app_name\":\"Instagram\"}"}}]}}]}"""
+                !msgs.contains("\"instagram_like_post\"") ->
+                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"ig2","type":"function","function":{"name":"instagram_like_post","arguments":"{\"section\":\"reels\"}"}}]}}]}"""
+                else ->
+                    """{"choices":[{"message":{"role":"assistant","content":"Instagram open karke pahli reel like kar di hai Boss!"}}]}"""
+            }
+            return@Interceptor Response.Builder()
+                .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(resp.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val runner: suspend (List<com.aura.assistant.execution.LocalStep>, suspend (com.aura.assistant.execution.LocalStep) -> JsonObject) -> List<Pair<com.aura.assistant.execution.LocalStep, JsonObject>> =
+            { steps, exec -> steps.map { it to exec(it) } }
+        val client = OpenRouterClient(dummyContext, OkHttpClient.Builder().addInterceptor(interceptor).build())
+        val dummyTools = JsonArray().apply { add(JsonObject().apply { addProperty("type", "function") }) }
+        val answer = client.executeChatWithTools(
+            url = "https://mock3.local/v1/chat/completions",
+            apiKey = "test-key",
+            models = listOf("model-ig"),
+            extraHeaders = emptyMap(),
+            systemPrompt = "Test system",
+            history = emptyList(),
+            prompt = "Instagram open kro aut pahli reel ko like kro",
+            tools = dummyTools,
+            callback = callback,
+            stepRunner = runner
+        ) { name, _ ->
+            called.add(name)
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("message", if (name == "open_app") "Launched Instagram" else "Instagram reel like kar diya hai Boss!")
+            }
+        }
+        assertEquals(listOf("open_app", "instagram_like_post"), called)
+        assertTrue(answer.contains("like kar di hai"))
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("instagram_like_post") >= 15_000L)
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("instagram_navigate") >= 15_000L)
+    }
+
+    @Test
+    fun socialAgentHelpersRouterAndVerifierCoverFullInstagramYoutubeFacebookSnapchatWorkflows() {
+        val dummyContext = ContextWrapper(null)
+
+        // 1. Social helper invariants
+        assertEquals("rahul_sharma", com.aura.assistant.plugins.IshaSocialAppAgent.cleanHandle("  @rahul_sharma  "))
+        assertEquals(6, com.aura.assistant.plugins.IshaSocialAppAgent.parseBatchLimit(null))
+        assertEquals(15, com.aura.assistant.plugins.IshaSocialAppAgent.parseBatchLimit(99))
+        assertEquals(1, com.aura.assistant.plugins.IshaSocialAppAgent.parseBatchLimit(0))
+        assertTrue(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowTargetLabel("Follow"))
+        assertTrue(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowTargetLabel("Add friend"))
+        assertFalse(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowTargetLabel("Following"))
+        assertTrue(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowConfirmedLabel("Following"))
+        assertTrue(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowConfirmedLabel("Requested"))
+        assertTrue(com.aura.assistant.plugins.IshaSocialAppAgent.isFollowConfirmedLabel("Subscribed"))
+
+        // 2. Router covers Instagram follow + batch-like, Facebook, Snapchat, YouTube, and cross-app WhatsApp reel share
+        val igBatchTools = IshaToolRouter.resolveToolNamesForPrompt("Instagram par @rahul search karke follow karo aur uski sari videos like karo")
+        assertTrue("instagram_user_action" in igBatchTools)
+        assertTrue("universal_app_control" in igBatchTools)
+
+        val fbTools = IshaToolRouter.resolveToolNamesForPrompt("Facebook par Rohit ko search karke follow karo")
+        assertTrue("facebook_control" in fbTools)
+        assertTrue("universal_app_control" in fbTools)
+
+        val snapTools = IshaToolRouter.resolveToolNamesForPrompt("Snapchat par Ansh ko message bhejo hello")
+        assertTrue("snapchat_control" in snapTools)
+
+        val shareTools = IshaToolRouter.resolveToolNamesForPrompt("Ye Instagram reel WhatsApp par Yash ko send karo")
+        assertTrue("social_share_to_app" in shareTools)
+        assertTrue("send_whatsapp" in shareTools)
+
+        val ytTools = IshaToolRouter.resolveToolNamesForPrompt("YouTube par channel search karke subscribe karo")
+        assertTrue("youtube_interact" in ytTools)
+
+        // 3. Verifier contracts + RetryPolicy timeouts for all social/app tools
+        val igFollowEvidence = ExecutionVerifier.verify(
+            dummyContext,
+            "instagram_user_action",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("follow_verified", true)
+                addProperty("message", "Followed @rahul")
+            }
+        )
+        assertTrue(igFollowEvidence.verified)
+        assertEquals("a11y_instagram_user_action_verified", igFollowEvidence.method)
+
+        val shareEvidence = ExecutionVerifier.verify(
+            dummyContext,
+            "social_share_to_app",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("shared_verified", true)
+                addProperty("message", "Shared to WhatsApp")
+            }
+        )
+        assertTrue(shareEvidence.verified)
+        assertEquals("a11y_social_share_verified", shareEvidence.method)
+
+        val fbVerified = ExecutionVerifier.verify(
+            dummyContext,
+            "facebook_control",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("verified", true)
+            }
+        )
+        assertTrue(fbVerified.verified)
+
+        val snapVerified = ExecutionVerifier.verify(
+            dummyContext,
+            "snapchat_control",
+            JsonObject(),
+            JsonObject().apply {
+                addProperty("status", "success")
+                addProperty("verified", true)
+            }
+        )
+        assertTrue(snapVerified.verified)
+
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("instagram_user_action") >= 25_000L)
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("facebook_control") >= 25_000L)
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("snapchat_control") >= 25_000L)
+        assertTrue(com.aura.assistant.execution.RetryPolicy.getToolTimeout("social_share_to_app") >= 25_000L)
+
+        // 4. Composite workflow follow-up detection prevents spurious multi-step retries
+        assertFalse(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "YouTube par lo-fi chill beats search karke video play karo",
+                listOf(OpenRouterClient.TurnToolRecord("play_youtube", "success", "Playing", "{}"))
+            )
+        )
+        assertFalse(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "Instagram reel WhatsApp par 8081795393 ko share karo",
+                listOf(OpenRouterClient.TurnToolRecord("social_share_to_app", "success", "Shared", "{}"))
+            )
+        )
+        assertTrue(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "YouTube par lofi chalao aur volume 80 karo",
+                listOf(OpenRouterClient.TurnToolRecord("play_youtube", "success", "Playing", "{}"))
+            )
+        )
+        assertTrue(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "Instagram par @rahul search karke follow karo aur uski sari videos like karo",
+                listOf(OpenRouterClient.TurnToolRecord("instagram_user_action", "success", "Followed", "{}"))
+            )
+        )
+        assertFalse(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "Instagram par @rahul search karke follow karo aur uski sari videos like karo",
+                listOf(
+                    OpenRouterClient.TurnToolRecord(
+                        "instagram_user_action",
+                        "success",
+                        "Followed and liked",
+                        """{"follow_verified":true,"liked_count":2}"""
+                    )
+                )
+            )
+        )
+        assertFalse(
+            OpenRouterClient.hasIndependentFollowUpClause(
+                "Universal app controller se Settings open karke Display par tap karo",
+                listOf(OpenRouterClient.TurnToolRecord("universal_app_control", "success", "Tapped Display", "{}"))
+            )
+        )
+    }
 }

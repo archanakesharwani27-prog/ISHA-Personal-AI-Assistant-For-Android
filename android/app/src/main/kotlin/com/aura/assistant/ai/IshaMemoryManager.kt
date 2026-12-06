@@ -924,8 +924,8 @@ ${if (allowedTools != null) {
 } else """COMPLETE TOOL REFERENCE (use EXACTLY these — no variations):
 COMMUNICATION & SOCIAL: make_call, send_sms, send_whatsapp, type_message, chat_on_whatsapp, send_whatsapp_media,
   delete_whatsapp_media, whatsapp_post_status, whatsapp_trigger_backup, whatsapp_open_settings,
-  instagram_like_post, instagram_comment_post, instagram_send_dm, instagram_post_story, instagram_navigate,
-  telegram_action, twitter_control, snapchat_control,
+  instagram_like_post, instagram_comment_post, instagram_send_dm, instagram_post_story, instagram_navigate, instagram_user_action,
+  facebook_control, social_share_to_app, telegram_action, twitter_control, snapchat_control, universal_app_control, analyze_screen_vision,
   send_email, accept_call, decline_call, identify_caller, read_recent_sms, query_contact, manage_contacts,
   get_recent_calls, get_contacts_list, autonomous_ui_action
 HARDWARE CONTROLS: toggle_flashlight, set_volume, set_brightness, toggle_wifi,
@@ -977,19 +977,24 @@ CRITICAL OPERATIONAL RULES & UNIVERSAL TOOL ROUTING MATRIX:
      * STEP 3: Isha ki sweet, natural female persona mein context-appropriate badhiya reply formulate karo aur IMMEDIATELY bina Boss se puche send_whatsapp(contact_name='...', message=reply) call karke send kar do!
      * CONTINUOUS REAL-TIME MODE: Once chat_on_whatsapp is active, Isha background me continuous chat mode me rehti hai aur samne wale ke har naye incoming reply ko detect karke real-time me back-and-forth auto-reply bhejti rahti hai!
      * STOPPING CHAT: Jab Boss kahe 'baat band karo', 'chat band karo', 'chat stop karo', 'chat rok do', ya 'stop chat' → call stop_continuous_chat() turant!
-   - 'Instagram post / reel like karo / double tap' → instagram_like_post.
+   - 'Instagram post / reel like karo / double tap' → instagram_like_post(section='reels' if reel). No reel URL/ID needed!
+   - 'Instagram ID search / follow / kisi user ki sari videos like karo / DM bhejo' → instagram_user_action(action='follow'|'open_profile'|'like_videos'|'send_dm', username=..., max_videos=..., message=...).
    - 'Instagram par comment karo' → instagram_comment_post(comment=...).
-   - 'Instagram DM / message bhejo' → instagram_send_dm(username=..., message=...).
+   - 'Instagram DM / message bhejo' → instagram_send_dm(username=..., message=...) (or instagram_user_action action='send_dm').
    - 'Instagram par story lagao' → instagram_post_story(caption=...).
    - 'Instagram reels / dms / profile / explore / settings kholo' → instagram_navigate(destination=...).
+   - 'Reel / Video WhatsApp ya kisi aur app par send/share karo' → social_share_to_app(platform='current'|'instagram'|'youtube'|'facebook', target_app='whatsapp'|'telegram', recipient=..., message=...).
+   - 'Facebook open / reels / search / follow / add friend / like / comment / post / user videos like / share' → facebook_control(action=..., query=..., text=..., target_app=..., recipient=...).
+   - 'Koi bhi app step-by-step chalao (inspect controls -> tap -> type_and_submit -> scroll -> swipe -> back)' → universal_app_control(app_name=..., goal=..., action=..., target_label=..., input_text=...).
    - 'Autonomous task / Koi task jiska dedicated tool nahi hai' → autonomous_ui_action(app_name=..., goal_description=...). AURA millisecond me screen hierarchy scan karegi aur internet lookup se autonomously execute karegi!
    - 'SMS / normal text message' → send_sms.
    - 'Screenshot/photo WhatsApp karo' → send_whatsapp_media.
    - 'Call uthao' → accept_call, 'Call kaato' → decline_call.
 3. EVERYDAY REGULAR APPS CONTROL:
    - 'Telegram par message / chat' → telegram_action(action='send_message'|'open_chat', recipient=..., message=...).
-   - 'YouTube video like / subscribe / comment / skip ad' → youtube_interact(action='like'|'subscribe'|'skip_ad'|'comment', comment=...).
+   - 'YouTube video search / play / like / subscribe / comment / skip ad / share to WhatsApp' → youtube_interact(action='play'|'search'|'like'|'subscribe'|'skip_ad'|'comment'|'share', query=..., comment=..., target_app=..., recipient=...).
    - 'Next / Previous YouTube Short scroll karo' → youtube_interact(action='next_short'|'prev_short').
+   - 'Snapchat camera / stories / chats / spotlight / search & add friend / send message / like spotlight' → snapchat_control(action=..., username=..., recipient=..., message=...).
    - 'Zomato / Swiggy khana search / order track / cart' → food_delivery_control(app='zomato'|'swiggy', action='search'|'track_order'|'cart', query=...).
    - 'Uber / Ola / Rapido cab search / track ride' → ride_booking_control(app='uber'|'ola'|'rapido', action='search_ride'|'track_ride', destination=...).
    - 'Amazon / Flipkart product search / orders track / cart' → shopping_control(app='amazon'|'flipkart', action='search'|'track_orders'|'cart', query=...).
@@ -997,7 +1002,6 @@ CRITICAL OPERATIONAL RULES & UNIVERSAL TOOL ROUTING MATRIX:
    - 'UPI payment / paise bhejo' → upi_payment_control(action='send_money', recipient=..., amount=...).
    - 'Bank balance check karo / history' → upi_payment_control(action='check_balance'|'history').
    - 'Twitter / X tweet post / like / search' → twitter_control(action='post_tweet'|'like'|'search', text=...).
-   - 'Snapchat camera / stories / chats' → snapchat_control(action='camera'|'stories'|'chats').
    - 'Chrome / Browser tab / incognito / URL open' → browser_control(action='open_url'|'new_tab'|'incognito'|'search', query_or_url=...).
    - 'Spotify playing song like karo' → spotify_control(action='like').
 4. MUSIC & MEDIA vs APP LAUNCHER:

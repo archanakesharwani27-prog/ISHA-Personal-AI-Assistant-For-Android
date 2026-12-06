@@ -281,10 +281,95 @@ object ExecutionVerifier {
                     executionResult = executionResult
                 )
                 "send_whatsapp" -> verifyWhatsappSend(executionResult)
+                "instagram_navigate" -> {
+                    val planOk = executionResult?.get("reels_confirmed")?.asBoolean == true ||
+                        executionResult?.get("plan_verified")?.asBoolean == true
+                    if (status == "error" || status == "failed") {
+                        VerificationEvidence(
+                            false,
+                            executionResult?.get("message")?.asString ?: "Instagram navigation failed.",
+                            "instagram_nav_error"
+                        )
+                    } else if (planOk) {
+                        VerificationEvidence(
+                            true,
+                            executionResult?.get("message")?.asString ?: "Instagram section verified in foreground.",
+                            "a11y_instagram_nav_verified"
+                        )
+                    } else {
+                        verifyForegroundPackageContract(
+                            expectedPackages = listOf("com.instagram.android", "com.instagram.lite"),
+                            label = "Instagram",
+                            executionResult = executionResult
+                        )
+                    }
+                }
+                "instagram_like_post" -> {
+                    val likeOk = executionResult?.get("like_verified")?.asBoolean == true
+                    if (status == "error" || status == "failed") {
+                        VerificationEvidence(
+                            false,
+                            executionResult?.get("message")?.asString ?: "Instagram like failed.",
+                            "instagram_like_error"
+                        )
+                    } else if (likeOk) {
+                        VerificationEvidence(
+                            true,
+                            executionResult?.get("message")?.asString ?: "Instagram like state confirmed.",
+                            "a11y_instagram_like_verified"
+                        )
+                    } else {
+                        VerificationEvidence(
+                            false,
+                            executionResult?.get("message")?.asString ?: "Instagram like state confirm nahi hui.",
+                            "dispatch_only"
+                        )
+                    }
+                }
+                "instagram_user_action" -> {
+                    val ok = executionResult?.get("verified")?.asBoolean == true ||
+                        executionResult?.get("follow_verified")?.asBoolean == true ||
+                        executionResult?.get("dm_verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "Instagram user action executed."
+                    VerificationEvidence(
+                        verified = ok && status == "success",
+                        observedState = msg,
+                        method = if (ok && status == "success") "a11y_instagram_user_action_verified" else "dispatch_only"
+                    )
+                }
+                "instagram_send_dm" -> {
+                    val ok = executionResult?.get("dm_verified")?.asBoolean == true ||
+                        executionResult?.get("verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "Instagram DM status checked."
+                    VerificationEvidence(
+                        verified = ok && status == "success",
+                        observedState = msg,
+                        method = if (ok && status == "success") "a11y_instagram_dm_verified" else "dispatch_only"
+                    )
+                }
+                "facebook_control", "snapchat_control" -> {
+                    val ok = executionResult?.get("verified")?.asBoolean == true ||
+                        executionResult?.get("shared_verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "$toolName action status checked."
+                    VerificationEvidence(
+                        verified = ok && status == "success",
+                        observedState = msg,
+                        method = if (ok && status == "success") "a11y_social_action_verified" else "dispatch_only"
+                    )
+                }
+                "social_share_to_app" -> {
+                    val ok = executionResult?.get("shared_verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "Social share status checked."
+                    VerificationEvidence(
+                        verified = ok && status == "success",
+                        observedState = msg,
+                        method = if (ok && status == "success") "a11y_social_share_verified" else "dispatch_only"
+                    )
+                }
                 "send_sms", "send_whatsapp_media",
                 "whatsapp_post_status", "whatsapp_trigger_backup", "whatsapp_open_settings",
-                "instagram_like_post", "instagram_comment_post", "instagram_send_dm", "instagram_post_story",
-                "instagram_navigate", "telegram_action", "twitter_control", "snapchat_control",
+                "instagram_comment_post", "instagram_post_story",
+                "telegram_action", "twitter_control",
                 "food_delivery_control", "ride_booking_control", "shopping_control", "upi_payment_control" ->
                     VerificationEvidence(false, "App se final action ka confirmation nahi mila.", "dispatch_only")
                 "create_alarm" -> {
@@ -402,7 +487,17 @@ object ExecutionVerifier {
                 "install_store_app", "show_recent_media", "empty_recycle_bin",
                 "add_calendar_event", "emergency_sos",
                 "teach_command_rule", "perform_app_action",
-                "delete_file", "share_media", "youtube_interact", "cross_app_workflow" -> {
+                "youtube_interact" -> {
+                    val ok = executionResult?.get("verified")?.asBoolean == true ||
+                        executionResult?.get("shared_verified")?.asBoolean == true
+                    val msg = executionResult?.get("message")?.asString ?: "YouTube action status checked."
+                    VerificationEvidence(
+                        verified = ok && (status == "success" || status == "info"),
+                        observedState = msg,
+                        method = if (ok && status == "success") "a11y_youtube_action_verified" else "dispatch_only"
+                    )
+                }
+                "delete_file", "share_media", "cross_app_workflow" -> {
                     VerificationEvidence(false, "Action ka final result confirm nahi hua.", "dispatch_only")
                 }
 

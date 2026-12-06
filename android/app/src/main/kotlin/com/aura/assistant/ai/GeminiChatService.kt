@@ -607,9 +607,14 @@ class GeminiChatService(private val context: Context) {
             val executedNames = executedTools.map { it.first }.toSet()
             val cleanOrigPrompt = cleanPromptForToolRouting(originalPrompt)
             val needsFollowUpTools = executedNames.any {
-                it in setOf("chat_on_whatsapp", "take_screenshot", "open_camera", "read_notifications")
+                it in setOf(
+                    "chat_on_whatsapp", "take_screenshot", "open_camera", "read_notifications",
+                    "instagram_navigate", "universal_app_control", "analyze_screen_vision",
+                    "find_and_tap", "screen_scroll", "read_screen_text"
+                ) || (it in setOf("open_app", "instagram_like_post", "instagram_user_action", "facebook_control", "youtube_interact", "snapchat_control") &&
+                    cleanOrigPrompt.contains(Regex("\\b(like|comment|dm|reel|reels|story|post|tap|click|search|type|scroll|play|share|send|follow|subscribe|videos|sari|sabhi)\\b", RegexOption.IGNORE_CASE)))
             }
-            val declarations = if (needsFollowUpTools || cleanOrigPrompt.contains(Regex("\\b(aur|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno)\\b", RegexOption.IGNORE_CASE)) || cleanOrigPrompt.contains(",")) {
+            val declarations = if (needsFollowUpTools || cleanOrigPrompt.contains(Regex("\\b(aur|aut|then|uske baad|and|phir|also|bhejo|send|reply|baat|dono|teeno|follow|like|share)\\b", RegexOption.IGNORE_CASE)) || cleanOrigPrompt.contains(",")) {
                 val followUpSet = mutableSetOf<String>().apply {
                     addAll(executedNames)
                     addAll(IshaToolRouter.resolveToolNamesForPrompt(cleanOrigPrompt, recentTools = executedNames.toList(), context = context))
@@ -754,7 +759,7 @@ class GeminiChatService(private val context: Context) {
 
         // Multi-Step Autonomous ReAct Planning:
         // If the model chained another function call (e.g. open_app -> get_screen_context -> find_and_tap)
-        if (nextPendingFunctionCalls.isNotEmpty() && currentStep < 8) {
+        if (nextPendingFunctionCalls.isNotEmpty() && currentStep < 12) {
             Log.i(TAG, "Multi-step tool chaining: Step $currentStep complete, executing next ${nextPendingFunctionCalls.size} tools")
             val nextExecutedTools = executeFunctionCalls(nextPendingFunctionCalls, callback)
 

@@ -166,6 +166,9 @@ open class IshaAccessibilityService : AccessibilityService() {
 
     @Volatile var lastObservedForegroundPackage: String? = null
     @Volatile var lastObservedForegroundAtMs: Long = 0L
+    @Volatile var lastPlanStatus: String = "idle"
+    @Volatile var lastPlanTag: String = ""
+    @Volatile var lastPlanUpdatedAtMs: Long = 0L
 
     // ── New action queue ───────────────────────────────────────────────────────
     private data class A11yStep(
@@ -354,6 +357,9 @@ open class IshaAccessibilityService : AccessibilityService() {
         pendingPlan = null
         planIndex = 0
         planTag = ""
+        lastPlanTag = tag
+        lastPlanStatus = if (success) "success" else "failed"
+        lastPlanUpdatedAtMs = System.currentTimeMillis()
         Log.i(TAG, "Plan [$tag] finished — success=$success")
         try {
             val intent = Intent(ACTION_PLAN_DONE).apply {
@@ -383,10 +389,11 @@ open class IshaAccessibilityService : AccessibilityService() {
         if (!canInteractWithScreen()) { onPlanFinished(false); return }
         if (planIndex >= plan.size) { onPlanFinished(true); return }
         val step = plan[planIndex]
+        val maxRetries = if (planTag.startsWith("instagram")) 18 else 4
 
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() !in planPackages) {
-            if (planIndex == 0 && !awaitingVerification && stepRetryCount++ < 4) {
+            if (planIndex == 0 && !awaitingVerification && stepRetryCount++ < maxRetries) {
                 stepHandler.postDelayed(stepRunnable, 500)
             } else {
                 onPlanFinished(false)
@@ -399,9 +406,9 @@ open class IshaAccessibilityService : AccessibilityService() {
         }
         if (!awaitingVerification && step.clickHint != null) {
             val hints = step.clickHint.split("|").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-            val clicked = clickFirstMatch(root, hints)
+            val clicked = hints.any { hint -> clickFirstMatch(root, listOf(hint)) }
             if (!clicked) {
-                if (stepRetryCount < 4) {
+                if (stepRetryCount < maxRetries) {
                     stepRetryCount++
                     stepHandler.postDelayed(stepRunnable, 600)
                     return
@@ -417,7 +424,7 @@ open class IshaAccessibilityService : AccessibilityService() {
                 focusedNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 if (!typeIntoNode(focusedNode, step.typeText)) { onPlanFinished(false); return }
             } else {
-                if (stepRetryCount < 4) {
+                if (stepRetryCount < maxRetries) {
                     stepRetryCount++
                     stepHandler.postDelayed(stepRunnable, 600)
                     return
@@ -430,11 +437,13 @@ open class IshaAccessibilityService : AccessibilityService() {
 
         if (step.verifyHint != null) {
             awaitingVerification = true
-            val verified = findNode(root, listOf(step.verifyHint.lowercase())) != null
+            val verifyRoot = rootInActiveWindow ?: root
+            val verifyHints = step.verifyHint.split("|").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val verified = verifyHints.any { hint -> findNode(verifyRoot, listOf(hint)) != null }
             if (!verified) {
-                if (stepRetryCount < 4) {
+                if (stepRetryCount < maxRetries) {
                     stepRetryCount++
-                    stepHandler.postDelayed(stepRunnable, 800)
+                    stepHandler.postDelayed(stepRunnable, 500)
                     return
                 }
                 // Verification failed — do not declare false success!
@@ -460,7 +469,7 @@ open class IshaAccessibilityService : AccessibilityService() {
         awaitingVerification = false
         planPackages = when {
             tag.startsWith("whatsapp") || tag == "clear_wa_chat" -> setOf("com.whatsapp", "com.whatsapp.w4b")
-            tag.startsWith("instagram") -> setOf("com.instagram.android")
+            tag.startsWith("instagram") -> setOf("com.instagram.android", "com.instagram.lite")
             tag.contains("youtube") -> setOf("com.google.android.youtube")
             tag == "gmail" -> setOf("com.google.android.gm")
             tag == "telegram_message" -> setOf("org.telegram.messenger", "org.telegram.messenger.web")
@@ -476,6 +485,9 @@ open class IshaAccessibilityService : AccessibilityService() {
         planIndex = 0
         planTag = tag
         stepRetryCount = 0
+        lastPlanTag = tag
+        lastPlanStatus = "pending"
+        lastPlanUpdatedAtMs = System.currentTimeMillis()
         // 25-second hard timeout — if plan doesn't finish, broadcast failure
         stepHandler.postDelayed(planTimeoutRunnable, 25_000L)
         scheduleNextStep(steps)
@@ -1889,10 +1901,16 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         delays.forEachIndexed { index, delay ->
             val isFinal = (index == delays.size - 1)
             stepHandler.postDelayed({
-                if (pendingYouTubeAutoPlay) {
+                if (pendingYouTubeAutoPlay && !youTubePlaybackVerified) {
                     val root = rootInActiveWindow
                     if (root != null) {
-                        if (isYouTubePlaybackActive(root)) {
+                        val pkg = root.packageName?.toString().orEmpty()
+                        if (pkg != PKG_YOUTUBE) {
+                            if (pkg == "com.android.vending" && youTubeTapAttempts > 0) {
+                                Log.w(TAG, "Play Store sheet intercepted YouTube autoplay; backing out once to YouTube")
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }
+                        } else if (isYouTubePlaybackActive(root)) {
                             pendingYouTubeAutoPlay = false
                             youTubePlaybackVerified = true
                             Log.i(TAG, "YouTube video playback verified active at ${delay}ms")
@@ -1934,7 +1952,13 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             resId.contains("player_control") ||
             resId.contains("controls_overlay") ||
             resId.contains("skip_ad_button") ||
-            resId.contains("ad_skip_button")) {
+            resId.contains("ad_skip_button") ||
+            resId.contains("next_gen_watch") ||
+            resId.contains("watch_player") ||
+            resId.contains("player_view") ||
+            resId.contains("time_bar") ||
+            resId.contains("fullscreen_button") ||
+            resId.contains("player_collapse_button")) {
             return true
         }
 
@@ -1942,6 +1966,9 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         if (desc == "pause video" || desc.contains("pause video") ||
             desc == "pause" || desc.contains("video pause") ||
             desc.contains("collapse player") || desc.contains("shrink player") ||
+            desc.contains("enter fullscreen") || desc.contains("exit fullscreen") ||
+            desc.contains("minimize player") || desc.contains("hide controls") ||
+            desc.contains("playback settings") || desc.contains("autoplay is") ||
             desc.contains("video player") || desc.contains("seek bar") ||
             desc.contains("playback controls") ||
             desc.contains("रोकें") || desc.contains("वीडियो रोकें")) {
@@ -1988,7 +2015,12 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             resId.contains("navigation_bar") ||
             resId.contains("header") ||
             resId.contains("avatar") ||
-            resId.contains("channel_avatar")) {
+            resId.contains("channel_avatar") ||
+            resId.contains("ad_badge") ||
+            resId.contains("ad_cta") ||
+            resId.contains("sponsored") ||
+            resId.contains("companion_ad") ||
+            resId.contains("promo")) {
             return true
         }
 
@@ -2006,6 +2038,16 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             combined.contains("filter results") ||
             combined == "all" || combined == "shorts" || combined == "videos" ||
             combined == "unwatched" || combined == "watched" ||
+            combined.contains("sponsored") ||
+            combined.contains("visit advertiser") ||
+            combined.contains("visit site") ||
+            combined.contains("install app") ||
+            combined == "install" ||
+            combined.contains("google play") ||
+            combined.contains("play store") ||
+            combined.contains("shop now") ||
+            combined.contains("paid promotion") ||
+            combined.contains("ad ·") ||
             combined.contains("voice search") ||
             combined.contains("clear query") ||
             combined.contains("clear search") ||
@@ -2016,6 +2058,27 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             return true
         }
 
+        return false
+    }
+
+    private fun hasYouTubeAdDescendant(node: AccessibilityNodeInfo?, depth: Int = 0): Boolean {
+        if (node == null || depth > 4) return false
+        val resId = (node.viewIdResourceName ?: "").lowercase()
+        val text = (node.text?.toString() ?: "").lowercase().trim()
+        val desc = (node.contentDescription?.toString() ?: "").lowercase().trim()
+        val combined = "$text $desc".trim()
+        if (resId.contains("ad_badge") || resId.contains("sponsored") ||
+            resId.contains("companion_ad") || resId.contains("ad_cta") ||
+            combined == "sponsored" || combined.startsWith("sponsored ") ||
+            combined.contains("sponsored ·") || combined == "install" ||
+            combined.contains("visit advertiser") || combined.contains("visit site") ||
+            combined.contains("install app") || combined.contains("google play") ||
+            combined.contains("shop now")) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (hasYouTubeAdDescendant(node.getChild(i), depth + 1)) return true
+        }
         return false
     }
 
@@ -2037,7 +2100,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
 
         fun traverse(node: AccessibilityNodeInfo?) {
             if (node == null) return
-            // If this node is an excluded UI element (did_you_mean, search box, filter chip, toolbar), SKIP it and its children!
+            // Skip excluded chrome/ad element itself; do NOT use hasYouTubeAdDescendant here or parent RecyclerView skips genuine videos below top ad
             if (isExcludedYouTubeNode(node)) {
                 return
             }
@@ -2061,7 +2124,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
                 val isCardMatch = (node.isClickable || cls.contains("Button") || cls.contains("ViewGroup")) &&
                     (hasPlayVideo || hasViews || hasDuration || hasVideoResId || desc.length >= 25)
 
-                if (isCardMatch || hasPlayVideo || hasViews || hasDuration) {
+                if ((isCardMatch || hasPlayVideo || hasViews || hasDuration) && !hasYouTubeAdDescendant(node)) {
                     candidates.add(node)
                 }
             }
@@ -2096,7 +2159,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
     fun clickYouTubeFirstVideo(root: AccessibilityNodeInfo, query: String = "", isFinalAttempt: Boolean = false): Boolean {
         val dm = resources.displayMetrics
         val minTop = dm.heightPixels * 0.12f // Below top search bar, chips and did_you_mean banner
-        val maxBottom = dm.heightPixels * 0.88f
+        val maxBottom = dm.heightPixels * 0.93f
 
         val now = System.currentTimeMillis()
         if (now - lastYouTubeTapTime < 1000L) {
@@ -2154,14 +2217,12 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             return true
         }
 
-        // Step 4: Final attempt coordinate tap on primary video card position (around Y=35-40% screen height)
-        if (isFinalAttempt) {
+        // Step 4: If genuine video is pushed below fold by a top Sponsored banner, scroll down cleanly instead of blind-tapping an ad
+        if (isFinalAttempt && youTubeTapAttempts == 0) {
+            Log.i(TAG, "clickYouTubeFirstVideo: No genuine non-ad card in initial viewport; scrolling down past Sponsored header")
+            performSwipeDirection("up")
             lastYouTubeTapTime = now
-            youTubeTapAttempts++
-            val tapX = dm.widthPixels / 2f
-            val tapY = dm.heightPixels * 0.35f
-            Log.i(TAG, "clickYouTubeFirstVideo: Performing final attempt coordinate tap at ($tapX, $tapY)")
-            return performTap(tapX, tapY)
+            return false
         }
 
         return false
@@ -2179,7 +2240,7 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         val dm = resources.displayMetrics
         if (rect.top >= minTop && rect.bottom <= maxBottom && rect.height() >= 100 && rect.width() >= dm.widthPixels * 0.45f && node.isClickable) {
             val text = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
-            if (text.isNotBlank() && !isExcludedYouTubeNode(node)) {
+            if (text.isNotBlank() && !isExcludedYouTubeNode(node) && !hasYouTubeAdDescendant(node)) {
                 return node
             }
         }
@@ -2898,28 +2959,87 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         ))
     }
 
+    fun isInstagramReelsVisible(node: AccessibilityNodeInfo? = rootInActiveWindow): Boolean {
+        if (node == null) return false
+        val resId = (node.viewIdResourceName ?: "").lowercase()
+        if (resId.endsWith(":id/clips_viewer_container") || resId.endsWith(":id/root_clips_layout")) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (isInstagramReelsVisible(node.getChild(i))) return true
+        }
+        return false
+    }
+
+    fun findInstagramLikeNode(node: AccessibilityNodeInfo? = rootInActiveWindow): AccessibilityNodeInfo? {
+        if (node == null) return null
+        fun findById(curr: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (curr == null) return null
+            val resId = (curr.viewIdResourceName ?: "").lowercase()
+            if (resId.endsWith(":id/like_button") || resId.endsWith(":id/row_feed_button_like")) {
+                return curr
+            }
+            for (i in 0 until curr.childCount) {
+                val found = findById(curr.getChild(i))
+                if (found != null) return found
+            }
+            return null
+        }
+        findById(node)?.let { return it }
+
+        val exactDescs = setOf("like", "liked", "like button", "unlike", "पसंद करें")
+        fun findByExactDesc(curr: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (curr == null) return null
+            val desc = (curr.contentDescription?.toString() ?: "").trim().lowercase()
+            if (desc in exactDescs && isNodeOrParentClickable(curr)) {
+                return curr
+            }
+            for (i in 0 until curr.childCount) {
+                val found = findByExactDesc(curr.getChild(i))
+                if (found != null) return found
+            }
+            return null
+        }
+        return findByExactDesc(node)
+    }
+
+    fun isInstagramLikeNodeSelected(node: AccessibilityNodeInfo): Boolean {
+        if (node.isSelected || node.isChecked) return true
+        val desc = (node.contentDescription?.toString() ?: "").trim().lowercase()
+        return desc == "liked" || desc == "unlike" || desc.contains("unlike") || desc.contains("liked by you")
+    }
+
+    fun performInstagramCenterDoubleTap(): Boolean {
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels * 0.5f
+        val cy = dm.heightPixels * 0.45f
+        val first = performTap(cx, cy)
+        stepHandler.postDelayed({
+            performTap(cx, cy)
+            Log.i(TAG, "Instagram double-tap like gesture executed at ($cx, $cy)")
+        }, 110L)
+        return first
+    }
+
     /**
      * Autonomously likes the current post or reel on Instagram.
-     * Strategy 1: Finds node matching "like", "heart", "like button" and clicks it.
+     * Strategy 1: Finds exact like button node (avoiding 'Liked by ...' social text).
      * Strategy 2: Fast double-tap at the center of the screen (universal Instagram like gesture).
      */
     fun armInstagramLike(): Boolean {
         val root = rootInActiveWindow
-        val likeHints = listOf("like", "like button", "heart", "like this post", "like reel", "पसंद करें")
-        if (root != null && clickFirstMatch(root, likeHints)) {
-            Log.i(TAG, "Instagram like button clicked via accessibility node")
-            return true
+        val likeNode = findInstagramLikeNode(root)
+        if (likeNode != null) {
+            if (isInstagramLikeNodeSelected(likeNode)) {
+                Log.i(TAG, "Instagram reel/post already liked")
+                return true
+            }
+            if (clickNodeOrTap(likeNode)) {
+                Log.i(TAG, "Instagram like button clicked via accessibility node")
+                return true
+            }
         }
-        // Universal center double-tap gesture fallback for Reels / Feed posts
-        val dm = resources.displayMetrics
-        val cx = dm.widthPixels * 0.5f
-        val cy = dm.heightPixels * 0.45f
-        performTap(cx, cy)
-        stepHandler.postDelayed({
-            performTap(cx, cy)
-            Log.i(TAG, "Instagram double-tap like gesture executed at ($cx, $cy)")
-        }, 120L)
-        return true
+        return performInstagramCenterDoubleTap()
     }
 
     /**
@@ -2958,33 +3078,41 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         val dest = destination.lowercase().trim()
         when {
             dest.contains("reel") -> {
+                if (isInstagramReelsVisible()) {
+                    lastPlanTag = "instagram_nav_reels"
+                    lastPlanStatus = "success"
+                    lastPlanUpdatedAtMs = System.currentTimeMillis()
+                    return
+                }
                 startPlan("instagram_nav_reels", listOf(
-                    A11yStep(clickHint = "reels", delayMs = 800)
+                    A11yStep(clickHint = "com.instagram.android:id/clips_tab|reels", delayMs = 600),
+                    A11yStep(
+                        verifyHint = "com.instagram.android:id/clips_viewer_container|com.instagram.android:id/root_clips_layout|com.instagram.android:id/like_button",
+                        delayMs = 700
+                    )
                 ))
             }
             dest.contains("profile") -> {
                 startPlan("instagram_nav_profile", listOf(
-                    A11yStep(clickHint = "profile", delayMs = 800)
+                    A11yStep(clickHint = "com.instagram.android:id/profile_tab|profile", delayMs = 700)
                 ))
             }
             dest.contains("explore") || dest.contains("search") -> {
                 startPlan("instagram_nav_explore", listOf(
-                    A11yStep(clickHint = "search and explore", delayMs = 800),
+                    A11yStep(clickHint = "com.instagram.android:id/search_tab|search and explore", delayMs = 700),
                     A11yStep(clickHint = "explore", delayMs = 600)
                 ))
             }
             dest.contains("setting") -> {
                 startPlan("instagram_nav_settings", listOf(
-                    A11yStep(clickHint = "profile", delayMs = 800),
-                    A11yStep(clickHint = "menu", delayMs = 800),
-                    A11yStep(clickHint = "settings and privacy", delayMs = 800),
-                    A11yStep(clickHint = "settings", delayMs = 600)
+                    A11yStep(clickHint = "com.instagram.android:id/profile_tab|profile", delayMs = 700),
+                    A11yStep(clickHint = "menu|options", delayMs = 700),
+                    A11yStep(clickHint = "settings and privacy|settings", delayMs = 700)
                 ))
             }
             dest.contains("dm") || dest.contains("msg") || dest.contains("message") -> {
                 startPlan("instagram_nav_dms", listOf(
-                    A11yStep(clickHint = "messages", delayMs = 800),
-                    A11yStep(clickHint = "direct", delayMs = 600)
+                    A11yStep(clickHint = "com.instagram.android:id/direct_tab|message|messages|direct", delayMs = 700)
                 ))
             }
         }
@@ -3280,6 +3408,55 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs.toLong())
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, null, null)
+    }
+
+    fun isImeWindowVisible(): Boolean {
+        return try {
+            windows?.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun performImeSubmitOnNode(node: AccessibilityNodeInfo?): Boolean {
+        if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val imeEntered = try {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {
+                false
+            }
+            if (imeEntered) return true
+        }
+        if (isImeWindowVisible()) {
+            val dm = resources.displayMetrics
+            return performTap(dm.widthPixels * 0.91f, dm.heightPixels * 0.935f)
+        }
+        return false
+    }
+
+    fun performTypeAndSubmit(text: String, expectedPackage: String? = null, preferredKey: String? = null): Boolean {
+        val root = currentInteractionRoot(expectedPackage) ?: return false
+        val editNode: AccessibilityNodeInfo? = if (!preferredKey.isNullOrBlank()) {
+            screenControls(root, clicks = false).firstOrNull { it.first.key == preferredKey }?.second
+        } else {
+            findFocusedEditText(root)
+        }
+        if (editNode == null || editNode.isPassword) return false
+        if (!typeIntoNode(editNode, text)) return false
+        return performImeSubmitOnNode(editNode)
+    }
+
+    fun performSwipeDirection(direction: String): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        return when (direction.lowercase().trim()) {
+            "up", "next" -> performSwipe(w / 2, (h * 0.78f).toInt(), w / 2, (h * 0.22f).toInt(), 260)
+            "down", "prev", "previous" -> performSwipe(w / 2, (h * 0.25f).toInt(), w / 2, (h * 0.76f).toInt(), 260)
+            "left" -> performSwipe((w * 0.86f).toInt(), h / 2, (w * 0.14f).toInt(), h / 2, 260)
+            "right" -> performSwipe((w * 0.14f).toInt(), h / 2, (w * 0.86f).toInt(), h / 2, 260)
+            else -> false
+        }
     }
 
     /**
