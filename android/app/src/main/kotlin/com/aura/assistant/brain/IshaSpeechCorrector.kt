@@ -255,7 +255,11 @@ object IshaSpeechCorrector {
         "bhai", "dost", "yaar", "boss", "isha", "karo", "kardo", "karke", "mera", "meri",
         "mere", "apna", "apni", "apne", "kuch", "nahi", "haan", "achha", "thik", "abhi",
         "baad", "pehle", "kaun", "kaisa", "kaise", "kahan", "kitna", "kitni", "kitne",
-        "wala", "wali", "wale", "liye", "saath", "bina", "liye", "rakho", "batao", "bolo"
+        "wala", "wali", "wale", "liye", "saath", "bina", "rakho", "batao", "bolo",
+        // Protect valid short words so fuzzy matching doesn't rewrite them into adjacent command words (e.g. "time" -> "timer", "touch" -> "torch")
+        "time", "touch", "date", "news", "screen", "clock", "mail", "email", "file", "files",
+        "note", "notes", "song", "songs", "maps", "apps", "phone", "mobile", "number",
+        "status", "speed", "price", "gold", "silver", "space", "health", "samay", "tarikh", "tareekh"
     )
 
     private val SOUTH_INDIC_GLITCH_REGEX = Regex("""[\u0980-\u0D7F]+""")

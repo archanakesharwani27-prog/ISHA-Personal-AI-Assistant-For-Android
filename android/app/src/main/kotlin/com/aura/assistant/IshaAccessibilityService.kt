@@ -896,35 +896,42 @@ open class IshaAccessibilityService : AccessibilityService() {
             "type a message", "message", "संदेश लिखें", "संदेश",
             "com.whatsapp:id/entry", "com.whatsapp.w4b:id/entry"
         )
-        val delays = listOf(600L, 1200L, 2000L)
+        val delays = listOf(600L, 1200L, 2000L, 3000L)
         var typed = false
         delays.forEachIndexed { index, delay ->
             stepHandler.postDelayed({
                 if (!typed) {
-                    val root = rootInActiveWindow
-                    if (root != null) {
-                        val inputNode = findNode(root, inputHints)
+                    val waRoot = getWhatsappRoot() ?: rootInActiveWindow?.takeIf {
+                        val p = it.packageName?.toString()?.lowercase()
+                        p == PKG_WHATSAPP || p == PKG_WA_BIZ
+                    }
+                    if (waRoot != null) {
+                        val inputNode = findNode(waRoot, inputHints)
                         if (inputNode != null) {
                             inputNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                             inputNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                            typeIntoNode(inputNode, message)
-                            typed = true
-                            Log.i(TAG, "armWhatsappTypeMessage: Typed into input node at ${delay}ms")
-                            onTyped?.invoke()
-                        } else {
-                            val edit = findFocusedEditText(root)
-                            if (edit != null) {
-                                typeIntoNode(edit, message)
+                            val ok = typeIntoNode(inputNode, message)
+                            if (ok) {
                                 typed = true
-                                Log.i(TAG, "armWhatsappTypeMessage: Typed into focused edit at ${delay}ms")
+                                Log.i(TAG, "armWhatsappTypeMessage: Typed into WhatsApp input node at ${delay}ms")
+                                onTyped?.invoke()
+                            }
+                        } else {
+                            val edit = findFocusedEditText(waRoot)
+                            if (edit != null && typeIntoNode(edit, message)) {
+                                typed = true
+                                Log.i(TAG, "armWhatsappTypeMessage: Typed into focused WhatsApp edit at ${delay}ms")
                                 onTyped?.invoke()
                             } else if (index == delays.size - 1) {
                                 val dm = resources.displayMetrics
                                 performTap(dm.widthPixels * 0.35f, dm.heightPixels * 0.94f)
                                 stepHandler.postDelayed({
-                                    val finalEdit = findFocusedEditText(rootInActiveWindow)
-                                    if (finalEdit != null) {
-                                        typeIntoNode(finalEdit, message)
+                                    val freshWaRoot = getWhatsappRoot() ?: rootInActiveWindow?.takeIf {
+                                        val p = it.packageName?.toString()?.lowercase()
+                                        p == PKG_WHATSAPP || p == PKG_WA_BIZ
+                                    }
+                                    val finalEdit = freshWaRoot?.let { findFocusedEditText(it) }
+                                    if (finalEdit != null && typeIntoNode(finalEdit, message)) {
                                         typed = true
                                         onTyped?.invoke()
                                     }

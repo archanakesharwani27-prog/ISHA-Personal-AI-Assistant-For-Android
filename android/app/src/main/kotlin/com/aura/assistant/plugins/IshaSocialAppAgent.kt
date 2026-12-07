@@ -142,6 +142,17 @@ object IshaSocialAppAgent {
         return desc.ifBlank { txt }
     }
 
+    /** Extracts label from clickable wrapper or its immediate descendants (needed for Instagram Lite ViewGroups). */
+    private fun nodeTreeLabel(node: AccessibilityNodeInfo, depth: Int = 0): String {
+        val direct = nodeLabel(node)
+        if (direct.isNotBlank() || depth >= 3) return direct
+        for (i in 0 until node.childCount) {
+            val childLbl = nodeTreeLabel(node.getChild(i) ?: continue, depth + 1)
+            if (childLbl.isNotBlank()) return childLbl
+        }
+        return ""
+    }
+
     private suspend fun awaitNode(
         a11y: IshaAccessibilityService,
         expectedPackages: List<String>,
@@ -323,6 +334,28 @@ object IshaSocialAppAgent {
     ): Boolean {
         val cleanUser = cleanHandle(rawUsername)
         val h = context.resources.displayMetrics.heightPixels
+
+        // Direct profile URL works cleanly on both Instagram (com.instagram.android) and Instagram Lite (com.instagram.lite)
+        val handleOnly = cleanUser.isNotBlank() && !cleanUser.contains(' ')
+        if (handleOnly) {
+            val profileUri = Uri.parse("https://www.instagram.com/${URLEncoder.encode(cleanUser, "UTF-8")}/")
+            val deepPkg = ensureAppInForeground(context, a11y, INSTAGRAM_PACKAGES, deepLinkUri = profileUri, maxWaitMs = 6_000L)
+            if (deepPkg == null) {
+                result.addProperty("status", "error")
+                result.addProperty("message", "Instagram app is phone mein installed nahi hai Boss.")
+                return false
+            }
+            val loadedProfile = awaitNode(a11y, INSTAGRAM_PACKAGES, 4_500L) { nodes ->
+                if (isAlreadyOnInstagramProfile(nodes, cleanUser, h)) {
+                    nodes.firstOrNull { isFollowTargetLabel(nodeLabel(it)) || isFollowConfirmedLabel(nodeLabel(it)) || nodeLabel(it).equals("Message", true) }
+                        ?: nodes.firstOrNull()
+                } else null
+            }
+            if (loadedProfile != null) {
+                return true
+            }
+        }
+
         val launched = ensureAppInForeground(context, a11y, INSTAGRAM_PACKAGES)
         if (launched == null) {
             result.addProperty("status", "error")
@@ -341,12 +374,28 @@ object IshaSocialAppAgent {
             query = cleanUser,
             screenHeight = h
         )
+        if (!searched && launched == "com.instagram.lite") {
+            // Instagram Lite bottom bar icons are often unlabeled ViewGroups: 2nd slot (~20% width, near bottom) opens Search
+            val w = context.resources.displayMetrics.widthPixels
+            a11y.performTap(w * 0.30f, h - 10f)
+            delay(900L)
+            searched = searchAndSubmitQuery(
+                a11y = a11y,
+                expectedPackages = INSTAGRAM_PACKAGES,
+                searchTabIds = listOf(":id/search_tab"),
+                searchTabLabels = listOf("Search and explore", "Search"),
+                searchInputIds = listOf(":id/action_bar_search_edit_text", ":id/search_bar_edit_text"),
+                query = cleanUser,
+                screenHeight = h
+            )
+        }
         if (!searched) {
-            // If sub-screen hid bottom Search tab, back out up to 2 times to reach main tabs
+            // If sub-screen hid bottom Search tab, back out up to 2 times only while staying inside Instagram
             repeat(2) {
                 if (!searched && currentActivePackage(a11y) in INSTAGRAM_PACKAGES) {
                     a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                     delay(650L)
+                    if (currentActivePackage(a11y) !in INSTAGRAM_PACKAGES) return@repeat
                     if (isAlreadyOnInstagramProfile(collectAllNodes(a11y.rootInActiveWindow), cleanUser, h)) {
                         return true
                     }
@@ -424,7 +473,7 @@ object IshaSocialAppAgent {
             )
         } ?: return Triple(false, "Profile par Follow button nahi mila Boss.", false)
 
-        val beforeLabel = nodeLabel(followBtn)
+        val beforeLabel = nodeTreeLabel(followBtn)
         if (isFollowConfirmedLabel(beforeLabel)) {
             return Triple(true, "Aap pehle se hi @$cleanUser ko follow kar rahe hain Boss ($beforeLabel)!", true)
         }
@@ -440,7 +489,7 @@ object IshaSocialAppAgent {
                 screenHeight = h
             )
         }
-        val afterLabel = afterBtn?.let(::nodeLabel).orEmpty()
+        val afterLabel = afterBtn?.let { nodeTreeLabel(it) }.orEmpty()
         val confirmed = isFollowConfirmedLabel(afterLabel)
         val msg = if (confirmed) "Instagram par @$cleanUser ko follow kar diya hai Boss ($afterLabel)! ✅"
         else "Follow tap kiya lekin status '$afterLabel' hi raha — confirm nahi hua Boss."
@@ -470,29 +519,37 @@ object IshaSocialAppAgent {
         )
         if (profileReelsTab != null) {
             a11y.clickNodeOrTap(profileReelsTab)
-            delay(1_100L)
+            delay(1_600L)
         }
 
         fun pickGridTile(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+            val isLite = currentActivePackage(a11y) == "com.instagram.lite"
+            val w = a11y.resources.displayMetrics.widthPixels
+            val tabRowBottom = nodes.firstOrNull { n ->
+                nodeLabel(n).lowercase(Locale.ROOT) in setOf("posts", "reels", "reposts", "tagged")
+            }?.let { Rect().also(it::getBoundsInScreen).bottom } ?: (h * 0.22f).toInt()
+            val minLiteTop = maxOf((h * 0.20f).toInt(), tabRowBottom - 10)
             return nodes.firstOrNull { n ->
                 if (!n.isVisibleToUser || n.isEditable) return@firstOrNull false
                 val id = (n.viewIdResourceName ?: "").lowercase(Locale.ROOT)
                 val r = Rect().also(n::getBoundsInScreen)
-                val inGrid = r.top >= (h * 0.25f).toInt() && r.bottom <= (h * 0.95f).toInt() &&
-                    r.width() >= 180 && r.height() >= 180
-                val lbl = nodeLabel(n).lowercase(Locale.ROOT)
-                val isActionBtn = lbl in setOf("follow", "following", "message", "email", "edit profile", "share profile")
-                inGrid && !isActionBtn && clickableSelfOrParent(n) != null &&
-                    (id.contains("preview_clip") || id.contains("media") || id.contains("image") || lbl.contains("reel") || lbl.contains("video") || lbl.contains("post"))
+                val inGrid = r.top >= (h * 0.18f).toInt() && r.bottom <= (h * 0.97f).toInt() &&
+                    r.width() >= 150 && r.height() >= 180
+                val lbl = nodeTreeLabel(n).lowercase(Locale.ROOT)
+                val isActionBtn = lbl in setOf("follow", "following", "message", "email", "edit profile", "share profile", "posts", "reels", "reposts", "tagged")
+                val matchesNamed = id.contains("preview_clip") || id.contains("media") || id.contains("image") || lbl.contains("reel") || lbl.contains("video") || lbl.contains("post")
+                val matchesLiteGridCell = isLite && r.top >= minLiteTop &&
+                    r.width() in 150..(w * 0.45f).toInt() && r.height() >= 200
+                inGrid && !isActionBtn && clickableSelfOrParent(n) != null && (matchesNamed || matchesLiteGridCell)
             }
         }
 
-        var firstTile = awaitNode(a11y, INSTAGRAM_PACKAGES, 2_500L) { pickGridTile(it) }
+        var firstTile = awaitNode(a11y, INSTAGRAM_PACKAGES, 3_500L) { pickGridTile(it) }
         if (firstTile == null) {
             // Tapping Follow expands Instagram's "Suggested for you" carousel above the grid; scroll once to expose video tiles
             a11y.performSwipeDirection("up")
-            delay(800L)
-            firstTile = awaitNode(a11y, INSTAGRAM_PACKAGES, 2_500L) { pickGridTile(it) }
+            delay(1_000L)
+            firstTile = awaitNode(a11y, INSTAGRAM_PACKAGES, 3_000L) { pickGridTile(it) }
         }
         val targetLabel = if (cleanUser.isNotBlank()) "@$cleanUser ke" else "Is profile ke"
         if (firstTile == null) {

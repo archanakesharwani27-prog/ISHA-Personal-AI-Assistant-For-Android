@@ -6713,7 +6713,7 @@ object IshaToolRegistry {
                     if (a11y != null) {
                         val startTime = System.currentTimeMillis()
                         // Non-blocking suspend poll (up to 3500ms) for accessibility playback confirmation
-                        while (System.currentTimeMillis() - startTime < 5200L) {
+                        while (System.currentTimeMillis() - startTime < 3500L) {
                             if (a11y.youTubePlaybackVerified) {
                                 Log.i(TAG, "playMediaInApp: YouTube playback verified active after ${System.currentTimeMillis() - startTime}ms")
                                 break
@@ -7990,6 +7990,7 @@ object IshaToolRegistry {
                 intent.setPackage(null)
                 val chooser = Intent.createChooser(intent, "Open with").apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(chooser)
                 true
@@ -8686,6 +8687,16 @@ object IshaToolRegistry {
         }
     }
 
+    private suspend fun awaitAccessibilityInstance(timeoutMs: Long = 1_800L): IshaAccessibilityService? {
+        IshaAccessibilityService.instance?.let { return it }
+        withTimeoutOrNull(timeoutMs) {
+            while (IshaAccessibilityService.instance == null) {
+                delay(120L)
+            }
+        }
+        return IshaAccessibilityService.instance
+    }
+
     private suspend fun executeTypeMessageTool(context: Context, args: JsonObject, result: JsonObject) {
         val text = args.get("text")?.asString
             ?: args.get("message")?.asString
@@ -8694,7 +8705,7 @@ object IshaToolRegistry {
             ?: args.get("contact")?.asString
             ?: ""
         val app = args.get("app_name")?.asString?.lowercase() ?: ""
-        val a11y = IshaAccessibilityService.instance
+        var a11y = awaitAccessibilityInstance(1_500L)
 
         if (text.isBlank()) {
             result.addProperty("status", "error")
@@ -8737,10 +8748,23 @@ object IshaToolRegistry {
                 }
             }
 
+            // Re-check AccessibilityService after app switch in case Android was rebinding the service
+            a11y = a11y ?: awaitAccessibilityInstance(1_800L)
             if (a11y != null) {
                 a11y.armWhatsappTypeMessage(text)
-                result.addProperty("status", "in_progress")
-                result.addProperty("message", "WhatsApp mein typing request bheji. Field ka result abhi confirm nahi hua.")
+                val typedConfirmed = withTimeoutOrNull(2_400L) {
+                    while (!a11y.hasExactEditableText(text)) {
+                        delay(150L)
+                    }
+                    true
+                } ?: a11y.hasExactEditableText(text)
+                if (typedConfirmed) {
+                    result.addProperty("status", "success")
+                    result.addProperty("message", "WhatsApp mein \"$text\" type kar diya hai Boss (send nahi kiya).")
+                } else {
+                    result.addProperty("status", "in_progress")
+                    result.addProperty("message", "WhatsApp mein typing request bheji. Field ka result abhi confirm nahi hua.")
+                }
             } else {
                 result.addProperty("status", "partial")
                 result.addProperty("message", "WhatsApp open kar diya hai Boss. Typing ke liye Accessibility Service enable karein.")

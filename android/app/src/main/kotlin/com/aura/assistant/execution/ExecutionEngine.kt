@@ -39,6 +39,8 @@ object ExecutionEngine {
         "torch_state_pending",
         "next_alarm_clock",
         "whatsapp_send_pending",
+        "type_dispatch_observed",
+        "a11y_missing",
         "action_dispatch_contract"
     )
 
@@ -218,11 +220,15 @@ object ExecutionEngine {
                 toolContext = toolContext
             )
 
-            // Non-blocking transient settle poll (e.g. Activity window transitions, keyguard dismiss animations)
+            // Non-blocking transient settle poll (e.g. Activity window transitions, keyguard dismiss animations, YouTube/WhatsApp typing)
             if (executionResult.status == ToolStatus.SUCCESS && !evidence.verified && evidence.method in TRANSIENT_SETTLE_METHODS) {
-                val maxPolls = if (evidence.method in setOf("action_dispatch_contract", "foreground_transition_pending")) 8 else 2
+                val maxPolls = when (evidence.method) {
+                    "youtube_autoplay_pending", "youtube_fg_loading", "media_playback_pending" -> 14
+                    "action_dispatch_contract", "foreground_transition_pending", "type_dispatch_observed", "a11y_missing", "whatsapp_send_pending" -> 8
+                    else -> 2
+                }
                 for (settleAttempt in 1..maxPolls) {
-                    delay(400L)
+                    delay(450L)
                     evidence = ExecutionVerifier.verify(
                         context = context,
                         tool = tool,

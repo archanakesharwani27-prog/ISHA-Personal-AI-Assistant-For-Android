@@ -23,7 +23,8 @@ object IshaToolRouter {
         "play_media",
         "media_control",
         "youtube_interact",
-        "spotify_control"
+        "spotify_control",
+        "clear_youtube_history"
     )
 
     val HARDWARE_TOOLS = setOf(
@@ -53,6 +54,7 @@ object IshaToolRouter {
         "clear_notifications",
         "send_whatsapp",
         "send_whatsapp_media",
+        "delete_whatsapp_media",
         "type_message",
         "type_text",
         "chat_on_whatsapp",
@@ -125,6 +127,8 @@ object IshaToolRouter {
         "get_battery_status",
         "get_storage_space",
         "get_media_storage_stats",
+        "get_running_apps",
+        "organize_gallery",
         "check_device_health",
         "check_internet_speed",
         "get_wifi_networks",
@@ -150,7 +154,11 @@ object IshaToolRouter {
         "navigate_maps",
         "google_maps",
         "get_location",
-        "emergency_sos"
+        "emergency_sos",
+        "play_siren",
+        "stop_siren",
+        "dispatch_remote_command",
+        "run_named_routine"
     )
 
     val WEB_TOOLS = setOf(
@@ -158,7 +166,7 @@ object IshaToolRouter {
         "get_weather",
         "web_search",
         "get_latest_news",
-        "get_weather",
+        "clear_chrome_history",
         "browser_control"
     )
 
@@ -292,17 +300,17 @@ object IshaToolRouter {
     )
 
     private val DIAGNOSTICS_PATTERN = Pattern.compile(
-        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|recycle|files|file|photos count|videos count|internet speed|update|version|naya update|status report|briefing|daily briefing|hud|jarvis|diagnostics|device health|system report|phone status|wifi status|wifi name|wifi ka naam|bluetooth status|data usage|kitna data|hotspot status|connected devices|status batao|manage storage)\\b",
+        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|recycle|files|file|photos count|videos count|internet speed|update|version|naya update|status report|briefing|daily briefing|hud|jarvis|diagnostics|device health|system report|phone status|wifi status|wifi name|wifi ka naam|bluetooth status|data usage|kitna data|hotspot status|connected devices|status batao|manage storage|running apps|background apps|gallery organize|organize gallery|sort gallery|youtube history|watch history|search history|chrome history)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val APPS_NAV_PATTERN = Pattern.compile(
-        "\\b(open|kholo|khol|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency|installed|discover apps|discover_installed_apps|universal_app_control|list_app_workflows|workflow|workflows|universal controller)\\b|\\bapps?\\s+installed\\b",
+        "\\b(open|kholo|khol|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency|siren|routine|dusre phone|dusra phone|other phone|samsung|lava|installed|discover apps|discover_installed_apps|universal_app_control|list_app_workflows|workflow|workflows|universal controller)\\b|\\bapps?\\s+installed\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val WEB_PATTERN = Pattern.compile(
-        "\\b(search|google|dhoondo|pata karo|latest news|news|khabar|samachar|today news|weather|mausam|mosam|forecast|barish|rain|temperature|hawa|chrome|browser|url|tab|incognito|bookmark|gold|silver|sona|chandi|petrol|diesel|cng|rate|price|bhav|mandi|cost|cricket|score|match|ipl|sensex|nifty|bitcoin|crypto|dollar|rupee|exchange rate|train|flight|pnr|meaning|matlab)\\b",
+        "\\b(search|google|dhoondo|pata karo|latest news|news|khabar|samachar|today news|weather|mausam|mosam|forecast|barish|rain|temperature|hawa|chrome|chrome history|browser|url|tab|incognito|bookmark|gold|silver|sona|chandi|petrol|diesel|cng|rate|price|bhav|mandi|cost|cricket|score|match|ipl|sensex|nifty|bitcoin|crypto|dollar|rupee|exchange rate|train|flight|pnr|meaning|matlab)\\b",
         Pattern.CASE_INSENSITIVE
     )
 

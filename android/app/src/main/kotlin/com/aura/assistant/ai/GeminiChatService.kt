@@ -95,6 +95,7 @@ class GeminiChatService(private val context: Context) {
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val openRouterClient = OpenRouterClient(context)
     @Volatile private var cachedLastImageBytes: ByteArray? = null
+    @Volatile private var cachedLastImageTimestampMs: Long = 0L
 
     private fun detectMimeType(bytes: ByteArray): String {
         if (bytes.size >= 8) {
@@ -210,27 +211,55 @@ class GeminiChatService(private val context: Context) {
             invalidateSystemInstructionCache()
         }
 
+        // Compute repaired routing prompt & pre-resolved non-image tool candidates BEFORE image continuity
+        val recentToolNames = history.takeLast(8).mapNotNull { it.toolName }.filter { it.isNotBlank() }
+        val recentUserPrompts = history.takeLast(8).filter { it.role == MessageRole.USER }.map { it.text }
+        val hasPendingToolTurn = history.takeLast(4).any {
+            it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
+        }
+        val routingBasePrompt = cleanPromptForToolRouting(promptToSend)
+        val repairedSpeech = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(routingBasePrompt, recentUserPrompts)
+        val routingPrompt = if (repairedSpeech.isNotBlank()) repairedSpeech else routingBasePrompt
+        val llmPrompt = if (repairedSpeech.isNotBlank() && !repairedSpeech.equals(routingBasePrompt, ignoreCase = false)) {
+            val suffix = promptToSend.removePrefix(routingBasePrompt)
+            "$repairedSpeech$suffix\n[ASR Auto-Corrected Note: Original noisy transcript was '${routingBasePrompt.take(120)}'. Infer intended words naturally if still slightly imperfect.]"
+        } else {
+            promptToSend
+        }
+        val preRoutedTools = IshaToolRouter.resolveToolNamesForPrompt(
+            prompt = routingPrompt,
+            hasImage = false,
+            hasPendingToolTurn = hasPendingToolTurn,
+            recentTools = recentToolNames,
+            recentUserPrompts = recentUserPrompts,
+            context = context
+        )
+
         // ⚡ Multimodal Continuity Engine:
-        // Cache active image bytes, and restore for follow-up questions referencing images
+        // Cache active image bytes, and restore ONLY for true recent visual follow-ups (never hijack tool/complaint turns).
         var effectiveImageBytes = imageBytes
         if (effectiveImageBytes != null && effectiveImageBytes.isNotEmpty()) {
             cachedLastImageBytes = effectiveImageBytes
+            cachedLastImageTimestampMs = System.currentTimeMillis()
         } else {
             val lower = newPrompt.lowercase().trim()
-            val refersToImage = lower.contains("image") || lower.contains("photo") ||
-                    lower.contains("tasveer") || lower.contains("pic") ||
-                    lower.contains("picture") || lower.contains("isme") ||
-                    lower.contains("bheja") || lower.contains("bheji") ||
-                    lower.contains("dekho") || lower.contains("ye kya hai") ||
-                    lower.contains("batao isme") || lower.contains("janwar") ||
-                    lower.contains("ye kaun") || lower.contains("kya lag raha") ||
-                    lower.contains("dog") || lower.contains("kutta") || lower.contains("billi") ||
-                    lower.contains("cat") || lower.contains("breed")
-            val lastImageUri = history.lastOrNull { !it.imageUri.isNullOrBlank() }?.imageUri
-            val isFollowUpTurn = !lastImageUri.isNullOrBlank() || cachedLastImageBytes != null
-            val shouldRestore = refersToImage || (isFollowUpTurn && (lower.length < 40 || lower.startsWith("ye") || lower.startsWith("kya") || lower.startsWith("kaun")))
+            val explicitImageRef = lower.contains("image") || lower.contains("photo") ||
+                    lower.contains("tasveer") || Regex("""\b(pic|pics|picture|snapshot)\b""").containsMatchIn(lower) ||
+                    lower.contains("isme kya") || lower.contains("batao isme") ||
+                    lower.contains("ye kya hai") || lower.contains("janwar") ||
+                    lower.contains("kutta") || lower.contains("billi") ||
+                    Regex("""\b(dog|cat|breed)\b""").containsMatchIn(lower)
+            val lastImageUri = history.takeLast(4).lastOrNull { !it.imageUri.isNullOrBlank() }?.imageUri
+            val cacheFresh = cachedLastImageBytes != null && (System.currentTimeMillis() - cachedLastImageTimestampMs) <= 180_000L
+            val isRecentVisualTurn = !lastImageUri.isNullOrBlank() || cacheFresh
+            val isDeicticFollowUp = isRecentVisualTurn && preRoutedTools.isEmpty() &&
+                    !com.aura.assistant.brain.IntentRouter.isComplaintOrProblem(lower) &&
+                    (lower.contains("dekho") || lower.contains("isme") ||
+                        lower.startsWith("ye ") || lower.startsWith("yeh ") ||
+                        lower.startsWith("kya ") || lower.startsWith("kaun "))
+            val shouldRestore = isRecentVisualTurn && (explicitImageRef || isDeicticFollowUp)
             if (shouldRestore) {
-                val cached = cachedLastImageBytes
+                val cached = cachedLastImageBytes?.takeIf { cacheFresh }
                 if (cached != null && cached.isNotEmpty()) {
                     effectiveImageBytes = cached
                     Log.i(TAG, "📸 Restored cached image bytes (${cached.size} bytes) for visual follow-up prompt")
@@ -246,6 +275,7 @@ class GeminiChatService(private val context: Context) {
                         if (bytes != null && bytes.isNotEmpty()) {
                             effectiveImageBytes = bytes
                             cachedLastImageBytes = bytes
+                            cachedLastImageTimestampMs = System.currentTimeMillis()
                             Log.i(TAG, "📸 Restored image from history URI: $lastImageUri (${bytes.size} bytes)")
                         }
                     } catch (e: Exception) {
@@ -260,28 +290,18 @@ class GeminiChatService(private val context: Context) {
         // 1. Fast LLM (OpenRouter / Groq) handles sub-second Fast Chat & Tool Calling (<1.5s total turn).
         // 2. Google Gemini Flash is the multimodal vision engine AND resilient fallback.
         val hasFastLlmKey = Secrets.getActiveGroqKey(context).isNotBlank() || Secrets.getActiveOpenRouterKey(context).isNotBlank()
-        val recentToolNames = history.takeLast(8).mapNotNull { it.toolName }.filter { it.isNotBlank() }
-        val recentUserPrompts = history.takeLast(8).filter { it.role == MessageRole.USER }.map { it.text }
-        val hasPendingToolTurn = history.takeLast(4).any {
-            it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
-        }
-        val routingBasePrompt = cleanPromptForToolRouting(promptToSend)
-        val repairedSpeech = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(routingBasePrompt, recentUserPrompts)
-        val routingPrompt = if (repairedSpeech.isNotBlank()) repairedSpeech else routingBasePrompt
-        val llmPrompt = if (repairedSpeech.isNotBlank() && !repairedSpeech.equals(routingBasePrompt, ignoreCase = false)) {
-            val suffix = promptToSend.removePrefix(routingBasePrompt)
-            "$repairedSpeech$suffix\n[ASR Auto-Corrected Note: Original noisy transcript was '${routingBasePrompt.take(120)}'. Infer intended words naturally if still slightly imperfect.]"
+        val routedToolNames = if (effectiveImageBytes != null) {
+            IshaToolRouter.resolveToolNamesForPrompt(
+                prompt = routingPrompt,
+                hasImage = true,
+                hasPendingToolTurn = hasPendingToolTurn,
+                recentTools = recentToolNames,
+                recentUserPrompts = recentUserPrompts,
+                context = context
+            )
         } else {
-            promptToSend
+            preRoutedTools
         }
-        val routedToolNames = IshaToolRouter.resolveToolNamesForPrompt(
-            prompt = routingPrompt,
-            hasImage = effectiveImageBytes != null,
-            hasPendingToolTurn = hasPendingToolTurn,
-            recentTools = recentToolNames,
-            recentUserPrompts = recentUserPrompts,
-            context = context
-        )
         val toolsForTurn = if (routedToolNames.isNotEmpty()) {
             IshaToolRegistry.getSpecificToolDeclarations(routedToolNames, context)
         } else {
@@ -930,6 +950,7 @@ class GeminiChatService(private val context: Context) {
 
     fun resetChatContext() {
         cachedLastImageBytes = null
+        cachedLastImageTimestampMs = 0L
         invalidateSystemInstructionCache()
     }
 

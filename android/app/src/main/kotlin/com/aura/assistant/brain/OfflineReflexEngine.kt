@@ -659,7 +659,7 @@ object OfflineReflexEngine {
             clean.contains("what is the time") ||
             ((clean.contains("time") || clean.contains("samay") || clean.contains("baje") || clean.contains("ghadi")) &&
              (clean.contains("kya") || clean.contains("bata") || clean.contains("kitne") || clean.contains("dekho") || clean.contains("hua") || clean.contains("bolo") || clean.contains("batao") || clean.contains("bataiye"))) ||
-            ((clean.contains("date") || clean.contains("tareekh") || clean.contains("din")) && (clean.contains("kya") || clean.contains("aaj") || clean.contains("today") || clean.contains("bata")))
+            ((clean.contains("date") || clean.contains("tarikh") || clean.contains("tareekh") || clean.contains("din")) && (clean.contains("kya") || clean.contains("aaj") || clean.contains("today") || clean.contains("bata")))
         ) && !clean.contains("alarm") && !clean.contains("timer")
         if (isTimeQuery) {
             val result = if (execute) ExecutionEngine.executeTool(context, "get_current_time", JsonObject()) else JsonObject().apply { addProperty("status", "success") }

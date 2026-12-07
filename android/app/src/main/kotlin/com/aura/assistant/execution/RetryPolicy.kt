@@ -43,6 +43,7 @@ data class RetryPolicy(
                 "edit_video" -> 95_000L
                 "analyze_screen_vision" -> 35_000L
                 "chat_on_whatsapp", "send_whatsapp", "send_whatsapp_media" -> 15_000L
+                "play_youtube", "play_media", "type_message", "type_text" -> 15_000L
                 "instagram_navigate", "instagram_like_post", "instagram_comment_post", "instagram_post_story" -> 18_000L
                 "instagram_user_action", "instagram_send_dm", "facebook_control", "youtube_interact", "snapchat_control", "social_share_to_app" -> 30_000L
                 "install_store_app", "autonomous_ui_action", "cross_app_workflow", "universal_app_control", "sync_mcp_server" -> 20_000L

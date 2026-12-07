@@ -41,7 +41,12 @@ object IntentRouter {
     fun isComplaintOrProblem(text: String): Boolean {
         val clean = text.lowercase().trim()
         if (clean.isEmpty()) return false
-        // Allow genuine questions ("kya problem hai"?) vs commands if no explicit toggle verb
+        // "time kya hua hai" / "tarikh kya hai" is a clock/date query, never a device complaint
+        if (Regex("""\b(time|samay|date|tarikh|tareekh|baje)\b""").containsMatchIn(clean) &&
+            !Regex("""\b(kharab|kharaab|problem|dikkat|issue|broken|not working)\b""").containsMatchIn(clean)
+        ) {
+            return false
+        }
         return COMPLAINT_OR_ISSUE_REGEX.containsMatchIn(clean)
     }
 

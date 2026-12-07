@@ -381,7 +381,7 @@ object ExecutionVerifier {
                     VerificationEvidence(verified, if (verified) "Android reports the requested next alarm."
                         else "Clock ko request bheji. Alarm schedule confirm nahi hua.", "next_alarm_clock")
                 }
-                "set_timer" -> VerificationEvidence(false, "Clock ko timer request bheji.", "timer_dispatch")
+                "set_timer" -> verifySetTimer(context, executionResult)
                 "remember_fact", "forget_fact" -> {
                     val key = arguments.get("key")?.asString?.trim().orEmpty()
                     val expected = arguments.get("value")?.asString?.trim()?.takeIf { it.isNotEmpty() }
@@ -833,8 +833,9 @@ object ExecutionVerifier {
 
         val a11y = IshaAccessibilityService.instance
         val isYtInForeground = a11y?.isYouTubeInForeground() == true
-        val isPlaybackActive = a11y?.isYouTubePlaybackActive(a11y.rootInActiveWindow) == true
-        val isAutoplayPending = a11y?.pendingYouTubeAutoPlay == true
+        val isPlaybackActive = a11y?.isYouTubePlaybackActive(a11y.rootInActiveWindow) == true ||
+            a11y?.youTubePlaybackVerified == true
+        val isAutoplayPending = a11y?.pendingYouTubeAutoPlay == true && a11y?.youTubePlaybackVerified != true
 
         // 1. Audio active AND YouTube in foreground AND autoplay finished -> Physical playback confirmed
         if (isMusicActive && isYtInForeground && !isAutoplayPending) {
@@ -877,6 +878,21 @@ object ExecutionVerifier {
             observedState = "YouTube launched, awaiting foreground video playback confirmation",
             method = "youtube_unverified"
         )
+    }
+
+    private fun verifySetTimer(context: Context, executionResult: JsonObject?): VerificationEvidence {
+        val status = executionResult?.get("status")?.asString
+        if (status == "error") {
+            return VerificationEvidence(false, executionResult.get("message")?.asString ?: "Timer launch failed", "timer_status_error")
+        }
+        val a11y = IshaAccessibilityService.instance
+        val activePkg = (a11y?.rootInActiveWindow?.packageName?.toString()
+            ?: a11y?.lastObservedForegroundPackage
+            ?: "").lowercase()
+        if (activePkg.contains("clock") || activePkg.contains("timer") || activePkg.contains("alarm")) {
+            return VerificationEvidence(true, "Clock timer screen active on device.", "timer_clock_foreground")
+        }
+        return VerificationEvidence(false, "Clock ko timer request bheji.", "foreground_transition_pending")
     }
 
     private fun verifyMedia(context: Context, args: JsonObject, executionResult: JsonObject?): VerificationEvidence {
