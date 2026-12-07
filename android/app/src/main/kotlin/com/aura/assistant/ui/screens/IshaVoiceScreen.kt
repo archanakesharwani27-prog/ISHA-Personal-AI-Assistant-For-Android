@@ -1,8 +1,11 @@
 package com.aura.assistant.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -47,8 +50,6 @@ import com.aura.assistant.ai.AuraLiveState
 import com.aura.assistant.ui.components.CosmicEnergyOrb
 import com.aura.assistant.ui.theme.*
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import kotlin.math.*
 
 /**
@@ -70,6 +71,10 @@ fun IshaVoiceScreen(
     onToggleMute: (Boolean) -> Unit = {},
     onStartListening: () -> Unit = {},
     onSendCameraImage: (ByteArray) -> Unit = {},
+    isCameraActive: Boolean = false,
+    onStartLiveCamera: () -> Unit = {},
+    onStopLiveCamera: () -> Unit = {},
+    onLiveCameraFrame: (Bitmap) -> Unit = {},
     onSendScreenCapture: () -> Unit = {},
     isScreenSharing: Boolean = false,
     onStopScreenSharing: () -> Unit = {},
@@ -81,10 +86,21 @@ fun IshaVoiceScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     var isMuted by remember { mutableStateOf(false) }
+    var useFrontCamera by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var showScreenShareConfirmDialog by remember { mutableStateOf(false) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            feedbackMessage = "Live camera active — show anything to ISHA"
+            onStartLiveCamera()
+        } else {
+            Toast.makeText(context, "Camera permission required for live video", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Transient feedback auto-dismiss
     LaunchedEffect(feedbackMessage) {
@@ -94,31 +110,40 @@ fun IshaVoiceScreen(
         }
     }
 
-    // Camera capture launcher
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bitmap: Bitmap? ->
-        if (bitmap != null) {
-            coroutineScope.launch {
-                val stream = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)
-                val bytes = stream.toByteArray()
-                bitmap.recycle()
-                if (bytes.isNotEmpty()) {
-                    feedbackMessage = "Photo sent to ISHA"
-                    onSendCameraImage(bytes)
-                }
-            }
-        }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF030712)) // Dark midnight background
     ) {
-        // ── 1. Radiant Ambient Bottom & Edge Lighting Mesh (Gemini signature) ──
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        // ── 1. Radiant Ambient Bottom & Edge Lighting Mesh OR Fullscreen Live CameraX ──
+        if (isCameraActive) {
+            com.aura.assistant.vision.IshaLiveCameraPreview(
+                useFrontCamera = useFrontCamera,
+                frameIntervalMs = 900L,
+                onFrameCaptured = onLiveCameraFrame,
+                onCameraError = { err ->
+                    feedbackMessage = "Camera unavailable: $err"
+                    onStopLiveCamera()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            // Subtle dark top/bottom scrim so status pill & bar remain crisp over live video
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x99030712),
+                                Color.Transparent,
+                                Color.Transparent,
+                                Color(0xCC030712)
+                            )
+                        )
+                    )
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
 
@@ -165,10 +190,12 @@ fun IshaVoiceScreen(
                 radius = w * 0.6f,
                 center = Offset(w * 0.15f, h * 0.88f)
             )
+            }
         }
 
         // ── 2. Top Header (Gemini 4-Point Star + Greeting) ──────────────────────
-        Column(
+        if (!isCameraActive) {
+            Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
@@ -205,6 +232,7 @@ fun IshaVoiceScreen(
                     letterSpacing = 1.sp
                 )
             )
+            }
         }
 
         // ── 3. Center Stage (Cosmic Energy Orb + Live Transcript) ───────────────
@@ -213,25 +241,29 @@ fun IshaVoiceScreen(
                 .fillMaxSize()
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = if (isCameraActive) Arrangement.Bottom else Arrangement.Center
         ) {
-            // Cosmic Energy Orb - Tap to reconnect or start listening when idle/error
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = liveState == AuraLiveState.IDLE || liveState == AuraLiveState.ERROR) {
-                        onStartListening()
-                    }
-            ) {
-                CosmicEnergyOrb(
-                    liveState = liveState,
-                    amplitude = amplitude,
-                    isMuted = isMuted,
-                    orbSize = 280.dp
-                )
-            }
+            if (!isCameraActive) {
+                // Cosmic Energy Orb - Tap to reconnect or start listening when idle/error
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = liveState == AuraLiveState.IDLE || liveState == AuraLiveState.ERROR) {
+                            onStartListening()
+                        }
+                ) {
+                    CosmicEnergyOrb(
+                        liveState = liveState,
+                        amplitude = amplitude,
+                        isMuted = isMuted,
+                        orbSize = 280.dp
+                    )
+                }
 
-            Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(28.dp))
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
 
             // Status label with live state dot - clickable to reconnect
             Row(
@@ -279,6 +311,9 @@ fun IshaVoiceScreen(
                         fontWeight = FontWeight.Normal
                     )
                 )
+            }
+            if (isCameraActive) {
+                Spacer(modifier = Modifier.height(114.dp))
             }
         }
 
@@ -338,16 +373,21 @@ fun IshaVoiceScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 1. Camera Button (Live capture frame to send to Gemini Live)
+                    // 1. Live Camera Button (Real-time CameraX video stream to Gemini Live)
                     GeminiLiveCircleButton(
-                        icon = Icons.Default.CameraAlt,
-                        contentDescription = "Share Camera Frame",
-                        isActive = false,
+                        icon = if (isCameraActive) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                        contentDescription = if (isCameraActive) "Stop Live Camera" else "Start Live Camera",
+                        isActive = isCameraActive,
+                        activeColor = Color(0xFF00E5FF),
                         onClick = {
-                            try {
-                                cameraLauncher.launch(null)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Camera unavailable", Toast.LENGTH_SHORT).show()
+                            if (isCameraActive) {
+                                onStopLiveCamera()
+                                feedbackMessage = "Live camera stopped"
+                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                feedbackMessage = "Live camera active — show anything to ISHA"
+                                onStartLiveCamera()
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                             }
                         }
                     )
@@ -405,24 +445,31 @@ fun IshaVoiceScreen(
             }
         }
 
-        // ── 6. Live Screen Sharing Glowing Banner ──────────────────────────────
+        // ── 6. Live Screen Sharing / Live Camera Glowing Banner ───────────────
         AnimatedVisibility(
-            visible = isScreenSharing,
+            visible = isScreenSharing || isCameraActive,
             enter = fadeIn() + slideInVertically { -it },
             exit = fadeOut() + slideOutVertically { -it },
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(top = 18.dp, start = 20.dp, end = 20.dp)
+                .statusBarsPadding()
+                .padding(top = 10.dp, start = 16.dp, end = 16.dp)
         ) {
             Surface(
-                color = Color(0xFF1E1010).copy(alpha = 0.95f),
+                color = if (isCameraActive) Color(0xFF0A1929).copy(alpha = 0.92f) else Color(0xFF1E1010).copy(alpha = 0.95f),
                 shape = RoundedCornerShape(20.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF5252).copy(alpha = 0.7f)),
-                shadowElevation = 12.dp
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (isCameraActive) Color(0xFF00E5FF).copy(alpha = 0.65f) else Color(0xFFFF5252).copy(alpha = 0.7f)
+                ),
+                shadowElevation = 12.dp,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -434,31 +481,60 @@ fun IshaVoiceScreen(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFFFF5252))
+                                .background(if (isCameraActive) Color(0xFF00E5FF) else Color(0xFFFF5252))
                         )
                         Text(
-                            text = "Live Screen Sharing • ISHA is watching",
+                            text = if (isCameraActive) "Live Camera • ISHA is watching" else "Live Screen Sharing • ISHA is watching",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
                         )
                     }
 
-                    Surface(
-                        color = Color(0xFFFF5252).copy(alpha = 0.25f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.clickable {
-                            onStopScreenSharing()
-                            feedbackMessage = "Screen sharing stopped"
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Stop",
-                            color = Color(0xFFFF8A80),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        if (isCameraActive) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.clickable {
+                                    useFrontCamera = !useFrontCamera
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FlipCameraAndroid,
+                                    contentDescription = "Flip Camera",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .size(16.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = Color(0xFFFF5252).copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.clickable {
+                                if (isCameraActive) {
+                                    onStopLiveCamera()
+                                    feedbackMessage = "Live camera stopped"
+                                } else {
+                                    onStopScreenSharing()
+                                    feedbackMessage = "Screen sharing stopped"
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = "Stop",
+                                color = Color(0xFFFF8A80),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

@@ -168,6 +168,18 @@ class FullFeatureAndCommandMatrixTest {
         assertEquals(PolicyDecision.REQUIRE_CONFIRMATION, PolicyEngine.evaluate("delete_file", RiskLevel.HIGH))
         assertEquals(PolicyDecision.DENY_UNSAFE, PolicyEngine.evaluate("any_critical_tool", RiskLevel.CRITICAL))
 
+        // Live frame sampler deduplication & reset contract
+        var sentFrames = 0
+        val sampler = com.aura.assistant.vision.ScreenFrameSampler { sentFrames++ }
+        val sampleJpeg = ByteArray(1024) { (it % 127).toByte() }
+        sampler.processJpeg(sampleJpeg, forceSend = true)
+        assertEquals(1, sentFrames)
+        sampler.processJpeg(sampleJpeg, forceSend = false)
+        assertEquals(1, sentFrames) // identical frame skipped
+        sampler.reset()
+        sampler.processJpeg(sampleJpeg, forceSend = true)
+        assertEquals(2, sentFrames)
+
         // Secret redaction guard in MemoryManager
         assertTrue(IshaMemoryManager.containsSensitiveSecret("AIzaSyD123456789012345678901234"))
         assertTrue(IshaMemoryManager.containsSensitiveSecret("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.123456"))

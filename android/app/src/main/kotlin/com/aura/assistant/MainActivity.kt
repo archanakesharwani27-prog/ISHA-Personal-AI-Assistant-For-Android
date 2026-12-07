@@ -401,6 +401,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun checkAndRequestPermissions() {
         val perms = mutableListOf(
             android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.CAMERA,
             android.Manifest.permission.CALL_PHONE,
             android.Manifest.permission.READ_PHONE_STATE,
             android.Manifest.permission.READ_CONTACTS,

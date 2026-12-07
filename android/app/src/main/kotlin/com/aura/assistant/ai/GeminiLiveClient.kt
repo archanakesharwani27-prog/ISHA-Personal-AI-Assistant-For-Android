@@ -1209,6 +1209,7 @@ class GeminiLiveClient(private val context: Context) {
             add("realtimeInput", realtime)
         }
         webSocket?.send(inputObj.toString())
+        refreshActivityTimestamp()
         Log.i(TAG, "Sent real-time image frame (${jpegBytes.size} bytes) to Gemini Live")
     }
 
@@ -1234,6 +1235,11 @@ class GeminiLiveClient(private val context: Context) {
      * @param jpegBytes  JPEG-encoded screen frame.
      * @param forceSend  Bypass change-detection (use on session start or after major UI change).
      */
+    fun resetVisualFrameSampler() {
+        screenFrameSampler.reset()
+        refreshActivityTimestamp()
+    }
+
     fun sendScreenJpeg(jpegBytes: ByteArray, forceSend: Boolean = false) {
         if (_liveState.value == AuraLiveState.IDLE || _liveState.value == AuraLiveState.ERROR) return
         screenFrameSampler.processJpeg(jpegBytes, forceSend)

@@ -26,8 +26,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -72,6 +77,8 @@ fun IshaMainScreen(
     val isVoiceModeActive by viewModel.isVoiceModeActive.collectAsState()
     val liveState by viewModel.voiceState.collectAsState()
     val isLiveScreenSharing by viewModel.isLiveScreenSharing.collectAsState()
+    val isLiveCameraActive by viewModel.isLiveCameraActive.collectAsState()
+    val context = LocalContext.current
 
     val selectedAttachment by viewModel.selectedAttachment.collectAsState()
 
@@ -103,12 +110,31 @@ fun IshaMainScreen(
         }
     }
 
-    val cameraLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicturePreview()
-    ) { bitmap: Bitmap? ->
-        if (bitmap != null) {
-            viewModel.attachFromBitmap(bitmap)
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val fullResCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val uri = pendingCameraUri
+        if (success && uri != null) {
+            viewModel.attachFromUri(uri)
         }
+        pendingCameraUri = null
+    }
+
+    fun launchFullResChatCamera() {
+        try {
+            val file = java.io.File(context.cacheDir, "isha_chat_cam_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCameraUri = uri
+            fullResCameraLauncher.launch(uri)
+        } catch (_: Exception) {}
+    }
+
+    val chatCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) launchFullResChatCamera()
     }
 
     val documentLauncher = rememberLauncherForActivityResult(
@@ -303,6 +329,16 @@ fun IshaMainScreen(
                     onSendCameraImage = { bytes ->
                         viewModel.sendImageToLive(bytes, "Analyze what is in this camera frame")
                     },
+                    isCameraActive = isLiveCameraActive,
+                    onStartLiveCamera = {
+                        viewModel.startLiveCamera()
+                    },
+                    onStopLiveCamera = {
+                        viewModel.stopLiveCamera()
+                    },
+                    onLiveCameraFrame = { bitmap ->
+                        viewModel.onLiveCameraFrame(bitmap)
+                    },
                     onSendScreenCapture = {
                         viewModel.startLiveScreenShare()
                     },
@@ -322,7 +358,11 @@ fun IshaMainScreen(
             if (isToolsSheetVisible) {
                 IshaAttachmentBottomSheet(
                     onTakePhoto = {
-                        try { cameraLauncher.launch(null) } catch (_: Exception) {}
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            launchFullResChatCamera()
+                        } else {
+                            chatCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
                     },
                     onPickGallery = {
                         try { galleryLauncher.launch("image/*") } catch (_: Exception) {}

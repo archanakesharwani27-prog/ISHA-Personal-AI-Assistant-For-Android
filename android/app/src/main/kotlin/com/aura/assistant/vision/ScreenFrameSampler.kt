@@ -20,7 +20,8 @@ class ScreenFrameSampler(
 ) {
     companion object {
         private const val TAG = "ScreenFrameSampler"
-        private const val DEFAULT_JPEG_QUALITY = 75
+        private const val DEFAULT_JPEG_QUALITY = 68
+        private const val MAX_DIMENSION_PX = 640
         /** Min interval between sent frames (500ms = max 2fps). */
         private const val MIN_INTERVAL_MS = 500L
     }
@@ -28,13 +29,18 @@ class ScreenFrameSampler(
     @Volatile private var lastFrameHash: Int = 0
     @Volatile private var lastSentTime: Long = 0L
 
+    fun reset() {
+        lastFrameHash = 0
+        lastSentTime = 0L
+    }
+
     // ─── Bitmap path ────────────────────────────────────────────────────────
 
     /**
-     * Processes an incoming raw screen bitmap.
-     * Drops frames that are visually identical or too frequent.
+     * Processes an incoming raw screen or camera bitmap.
+     * Scales oversized frames to <= 640px max dimension and drops visually identical or frequent frames.
      *
-     * @param bitmap  The screen/camera frame. Must not be recycled before return.
+     * @param bitmap  The screen/camera frame. Caller remains owner (not recycled here).
      * @param forceSend  Bypass change-detection; always encode & send.
      */
     fun processBitmap(bitmap: Bitmap, forceSend: Boolean = false) {
@@ -60,14 +66,26 @@ class ScreenFrameSampler(
         lastFrameHash = sampleHash
         lastSentTime = now
 
+        var scaled: Bitmap? = null
         try {
+            val maxDim = maxOf(w, h)
+            val encodeTarget = if (maxDim > MAX_DIMENSION_PX) {
+                val scale = MAX_DIMENSION_PX.toFloat() / maxDim.toFloat()
+                val nw = maxOf(1, (w * scale).toInt())
+                val nh = maxOf(1, (h * scale).toInt())
+                Bitmap.createScaledBitmap(bitmap, nw, nh, true).also { scaled = it }
+            } else {
+                bitmap
+            }
             val bos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, DEFAULT_JPEG_QUALITY, bos)
+            encodeTarget.compress(Bitmap.CompressFormat.JPEG, DEFAULT_JPEG_QUALITY, bos)
             val bytes = bos.toByteArray()
             onFrameReady(bytes)
-            Log.d(TAG, "processBitmap: sent ${bytes.size} bytes")
+            Log.d(TAG, "processBitmap: sent ${bytes.size} bytes (${encodeTarget.width}x${encodeTarget.height})")
         } catch (e: Exception) {
             Log.w(TAG, "Error compressing bitmap frame: ${e.message}")
+        } finally {
+            scaled?.takeIf { it !== bitmap && !it.isRecycled }?.recycle()
         }
     }
 

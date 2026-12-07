@@ -152,10 +152,14 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     private val _selectedAttachment = MutableStateFlow<AttachedMedia?>(null)
     val selectedAttachment: StateFlow<AttachedMedia?> = _selectedAttachment.asStateFlow()
 
-    // ── Live Screen Share State ────────────────────────────────────────────────
+    // ── Live Screen Share & Camera Vision State ─────────────────────────────────
     private val _isLiveScreenSharing = MutableStateFlow(false)
     val isLiveScreenSharing: StateFlow<Boolean> = _isLiveScreenSharing.asStateFlow()
     private var screenShareJob: Job? = null
+
+    private val _isLiveCameraActive = MutableStateFlow(false)
+    val isLiveCameraActive: StateFlow<Boolean> = _isLiveCameraActive.asStateFlow()
+    @Volatile private var sentFirstLiveCameraFrame = false
 
     // ── Quick Tools Bottom Sheet ───────────────────────────────────────────────
     private val _isToolsSheetVisible = MutableStateFlow(false)
@@ -1130,6 +1134,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     fun stopVoiceMode() {
         stopOfflineRecognizer()
         stopLiveScreenShare()
+        stopLiveCamera()
         _isVoiceModeActive.value = false
         liveClient.disconnect()
         IshaDynamicIsland.hide()
@@ -1194,7 +1199,9 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
 
     fun startLiveScreenShare() {
         if (_isLiveScreenSharing.value) return
+        if (_isLiveCameraActive.value) stopLiveCamera()
         _isLiveScreenSharing.value = true
+        liveClient.resetVisualFrameSampler()
 
         // Ensure voice mode / Live connection is active
         if (!_isVoiceModeActive.value) {
@@ -1246,6 +1253,42 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
             stopLiveScreenShare()
         } else {
             startLiveScreenShare()
+        }
+    }
+
+    // ── Gemini Live Real-Time CameraX Video Stream ─────────────────────────────
+
+    fun startLiveCamera() {
+        if (_isLiveCameraActive.value) return
+        if (_isLiveScreenSharing.value) stopLiveScreenShare()
+        sentFirstLiveCameraFrame = false
+        _isLiveCameraActive.value = true
+        liveClient.resetVisualFrameSampler()
+        if (!_isVoiceModeActive.value) {
+            startVoiceMode()
+        }
+    }
+
+    fun stopLiveCamera() {
+        if (!_isLiveCameraActive.value) return
+        _isLiveCameraActive.value = false
+        sentFirstLiveCameraFrame = false
+        liveClient.sendTextMessage("Boss has turned off live camera video.")
+    }
+
+    fun onLiveCameraFrame(bitmap: Bitmap) {
+        if (!_isLiveCameraActive.value || bitmap.isRecycled) return
+        val state = liveClient.liveState.value
+        if (state == AuraLiveState.IDLE || state == AuraLiveState.CONNECTING || state == AuraLiveState.ERROR) return
+        val isFirst = !sentFirstLiveCameraFrame
+        if (isFirst) {
+            sentFirstLiveCameraFrame = true
+        }
+        liveClient.sendScreenBitmap(bitmap, forceSend = isFirst)
+        if (isFirst) {
+            liveClient.sendTextMessage(
+                "Boss has turned on live camera video. You can now see what their camera is looking at in real time. Briefly greet them or describe what you see."
+            )
         }
     }
 
