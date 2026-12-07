@@ -76,6 +76,9 @@ object ExecutionEngine {
         allowVoiceModelConfirmation: Boolean = false,
         recentPrompt: String? = null
     ): ToolResult {
+        if (!recentPrompt.isNullOrBlank()) {
+            com.aura.assistant.ai.IshaVoiceContextBridge.lastUserPrompt = recentPrompt
+        }
         val toolContext = ToolContext(
             applicationContext = context,
             scope = scope,

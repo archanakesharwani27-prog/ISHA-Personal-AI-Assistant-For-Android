@@ -40,6 +40,9 @@ object OfflineReflexEngine {
      * If [execute] is false, simulates success without invoking hardware actions (useful for test suites & training batches).
      */
     suspend fun tryExecute(context: Context, prompt: String, execute: Boolean = true): OfflineReflexResult? {
+        if (execute && prompt.isNotBlank()) {
+            com.aura.assistant.ai.IshaVoiceContextBridge.lastUserPrompt = prompt
+        }
         val clean = IshaSpeechCorrector.normalizeForRouting(prompt).lowercase().trim()
         val memoryPrompt = prompt.trim()
         saveFact.matchEntire(memoryPrompt)?.let { match ->
@@ -89,13 +92,14 @@ object OfflineReflexEngine {
         // Canonical Guard: Never trigger offline reflex on complaints, questions, or problem descriptions
         if (IntentRouter.isComplaintOrProblem(clean)) return null
 
-        val headerClean = clean.substringBefore(":").substringBefore("\"").substringBefore("'").trim()
+        val cleanEffective = resolveCommandSelfCorrection(clean)
+        val headerClean = cleanEffective.substringBefore(":").substringBefore("\"").substringBefore("'").trim()
         val otherPhoneMentioned = Regex("""\b(?:phone [ab12]|dusre phone|dusra phone|other phone|second phone)\b""")
             .containsMatchIn(headerClean) || com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices().any { device ->
-                device.deviceAlias.isNotBlank() && headerClean.contains(device.deviceAlias, true)
+                matchesNamedRemoteDevice(headerClean, device)
             }
         if (!otherPhoneMentioned) {
-            LocalCommandPlanner.parse(clean)?.let { steps ->
+            LocalCommandPlanner.parse(cleanEffective)?.let { steps ->
                 if (!execute) return OfflineReflexResult(steps.joinToString(" + ") { it.name }, "Plan ready", true)
                 val outcomes = com.aura.assistant.autonomy.LocalTasks.run(context, steps) { step ->
                     ExecutionEngine.executeTool(context, step.name, step.arguments)
@@ -111,18 +115,14 @@ object OfflineReflexEngine {
         }
         // Guard: Never trigger single-action offline reflex on multi-task / compound / sequential workflows!
         // Multi-task commands require Gemini LLM reasoning and multi-step execution.
-        if (isCompoundOrMultiActionCommand(clean)) {
+        if (isCompoundOrMultiActionCommand(cleanEffective)) {
             android.util.Log.i("OfflineReflexEngine", "Multi-task compound command detected: '$prompt'. Routing to Gemini reasoning engine.")
             return null
         }
 
         // 0. Cross-Device Command Interceptor (e.g. "Pixel par torch jalao", "OnePlus par WhatsApp open karo", "Phone B par volume 80 karo")
         val otherDevs = com.aura.assistant.sync.IshaDeviceRegistry.getOtherDevices()
-        val matches = otherDevs.filter { dev ->
-            val devAlias = dev.deviceAlias.lowercase()
-            val devModel = dev.model.lowercase()
-            (devAlias.isNotBlank() && headerClean.contains(devAlias)) || (devModel.isNotBlank() && headerClean.contains(devModel))
-        }
+        val matches = otherDevs.filter { dev -> matchesNamedRemoteDevice(headerClean, dev) }
 
         if (matches.size > 1) {
             return OfflineReflexResult("dispatch_remote_command", "Boss, kaunsa phone? Use its exact name from Paired Devices.", false)
@@ -138,8 +138,7 @@ object OfflineReflexEngine {
         val isGenericCross = !hasLocalPhoneRecipient && (
             headerClean.contains("dusre phone") || headerClean.contains("dusra phone") ||
             headerClean.contains("other phone") || headerClean.contains("second phone") ||
-            headerClean.contains("phone a") || headerClean.contains("phone b") ||
-            headerClean.contains("phone 1") || headerClean.contains("phone 2") ||
+            Regex("""\bphone\s+[ab12]\b""").containsMatchIn(headerClean) ||
             explicitNamedDeviceTarget
         )
 
@@ -148,8 +147,8 @@ object OfflineReflexEngine {
             val targetQuery = matchedDev?.deviceAlias
                 ?: com.aura.assistant.sync.IshaDeviceRegistry.resolveTargetDevice(clean)?.deviceAlias
                 ?: when {
-                    clean.contains("phone a") || clean.contains("phone 1") || clean.contains("lava") -> "Phone A"
-                    clean.contains("phone b") || clean.contains("phone 2") || clean.contains("samsung") -> "Phone B"
+                    Regex("""\b(?:phone\s+[a1]|lava)\b""").containsMatchIn(clean) -> "Phone A"
+                    Regex("""\b(?:phone\s+[b2]|samsung)\b""").containsMatchIn(clean) -> "Phone B"
                     else -> "other"
                 }
 
@@ -160,12 +159,8 @@ object OfflineReflexEngine {
                      .replace(dev.model.lowercase(), " ")
                      .replace(dev.manufacturer.lowercase(), " ")
             }
-            s = s.replace("phone a", " ").replace("phone b", " ")
-                 .replace("phone 1", " ").replace("phone 2", " ")
-                 .replace("lava", " ").replace("samsung", " ")
-                 .replace("dusre phone", " ").replace("dusra phone", " ")
-                 .replace("wale phone", " ").replace("wala phone", " ")
-                 .replace("yaani", " ").trim()
+            s = s.replace(Regex("""\b(?:phone\s+[ab12]|lava|samsung|dusre phone|dusra phone|wale phone|wala phone|yaani)\b"""), " ")
+                 .trim()
 
             // Remove leading prepositions (e.g. "par ", "pe ", "mein ", "me ", "on ", "pr ")
             val actionPrompt = s.replace(Regex("""^(par|pr|pe|on|mein|me)\s+""", RegexOption.IGNORE_CASE), "").trim()
@@ -215,15 +210,15 @@ object OfflineReflexEngine {
         }
 
         // 1. Flashlight / Torch (Requires explicit action verb or direct noun)
-        val isTorchMention = clean.contains("torch") || clean.contains("flashlight") || clean.contains("flash light")
-        val isTorchAction = clean.contains("on") || clean.contains("chalu") || clean.contains("jala") ||
-                            clean.contains("chala") || clean.contains("khol") || clean.contains("start") ||
-                            clean.contains("band") || clean.contains("off") || clean.contains("bujha") ||
-                            clean.contains("rok") || clean.contains("krdo") || clean.contains("kardo")
-        val isTorchExact = clean == "torch" || clean == "flashlight" || clean == "flash light" || clean == "torch light"
+        val isTorchMention = cleanEffective.contains("torch") || cleanEffective.contains("flashlight") || cleanEffective.contains("flash light")
+        val isTorchAction = cleanEffective.contains("on") || cleanEffective.contains("chalu") || cleanEffective.contains("jala") ||
+                            cleanEffective.contains("chala") || cleanEffective.contains("khol") || cleanEffective.contains("start") ||
+                            cleanEffective.contains("band") || cleanEffective.contains("off") || cleanEffective.contains("bujha") ||
+                            cleanEffective.contains("rok") || cleanEffective.contains("krdo") || cleanEffective.contains("kardo")
+        val isTorchExact = cleanEffective == "torch" || cleanEffective == "flashlight" || cleanEffective == "flash light" || cleanEffective == "torch light"
         val isTorchCommand = isTorchMention && (isTorchAction || isTorchExact)
         if (isTorchCommand) {
-            val isOff = clean.contains("band") || clean.contains("off") || clean.contains("bujha") || clean.contains("rok")
+            val isOff = cleanEffective.contains("band") || cleanEffective.contains("off") || cleanEffective.contains("bujha") || cleanEffective.contains("rok")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
             val result = if (execute) ExecutionEngine.executeTool(context, "toggle_flashlight", args) else JsonObject().apply { addProperty("status", "success") }
             if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_flashlight", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
@@ -284,13 +279,13 @@ object OfflineReflexEngine {
         }
 
         // 3. Volume Control
-        if (clean.contains("volume") || clean.contains("awaaz") || clean.contains("awaj") || clean.contains("sound")) {
-            val percent = extractNumber(clean) ?: when {
-                clean.contains("full") || clean.contains("max") || clean.contains("tez") -> 100
-                clean.contains("mute") || clean.contains("silent") || clean.contains("band") || clean.contains("zero") -> 0
-                clean.contains("aadhi") || clean.contains("half") || clean.contains("50") -> 50
-                clean.contains("kam") || clean.contains("down") || clean.contains("ghata") -> 30
-                clean.contains("badha") || clean.contains("up") -> 80
+        if (cleanEffective.contains("volume") || cleanEffective.contains("awaaz") || cleanEffective.contains("awaj") || cleanEffective.contains("sound")) {
+            val percent = extractNumber(cleanEffective) ?: when {
+                cleanEffective.contains("full") || cleanEffective.contains("max") || cleanEffective.contains("tez") -> 100
+                cleanEffective.contains("mute") || cleanEffective.contains("silent") || cleanEffective.contains("band") || cleanEffective.contains("zero") -> 0
+                cleanEffective.contains("aadhi") || cleanEffective.contains("half") || cleanEffective.contains("50") -> 50
+                cleanEffective.contains("kam") || cleanEffective.contains("down") || cleanEffective.contains("ghata") -> 30
+                cleanEffective.contains("badha") || cleanEffective.contains("up") -> 80
                 else -> null
             }
             if (percent != null) {
@@ -308,13 +303,13 @@ object OfflineReflexEngine {
         }
 
         // 4. Brightness Control
-        if (clean.contains("brightness") || clean.contains("roshni") || clean.contains("screen light")) {
-            val percent = extractNumber(clean) ?: when {
-                clean.contains("full") || clean.contains("max") || clean.contains("tez") -> 100
-                clean.contains("zero") || clean.contains("min") -> 10
-                clean.contains("aadhi") || clean.contains("half") -> 50
-                clean.contains("kam") || clean.contains("dim") || clean.contains("down") -> 25
-                clean.contains("badha") || clean.contains("up") -> 85
+        if (cleanEffective.contains("brightness") || cleanEffective.contains("roshni") || cleanEffective.contains("screen light")) {
+            val percent = extractNumber(cleanEffective) ?: when {
+                cleanEffective.contains("full") || cleanEffective.contains("max") || cleanEffective.contains("tez") -> 100
+                cleanEffective.contains("zero") || cleanEffective.contains("min") -> 10
+                cleanEffective.contains("aadhi") || cleanEffective.contains("half") -> 50
+                cleanEffective.contains("kam") || cleanEffective.contains("dim") || cleanEffective.contains("down") -> 25
+                cleanEffective.contains("badha") || cleanEffective.contains("up") -> 85
                 else -> null
             }
             if (percent != null) {
@@ -334,20 +329,20 @@ object OfflineReflexEngine {
         // 5. WiFi Toggle — requires explicit action verbs.
         //    Queries like "wifi ka naam batao" or "wifi password kya hai" must fall through
         //    to Gemini which handles them via get_device_connectivity_and_usage.
-        val isWifiQuery = clean.contains("naam") || clean.contains("name") ||
-            clean.contains("password") || clean.contains("pasword") ||
-            clean.contains("kya hai") || clean.contains("kaunsa") || clean.contains("kaun sa") ||
-            clean.contains("kitna") || clean.contains("speed") || clean.contains("connected") ||
-            (clean.contains("batao") && !clean.contains(" on") && !clean.contains("chalu"))
-        val isWifiToggle = (clean.contains("wifi") || clean.contains("wi-fi")) &&
+        val isWifiQuery = cleanEffective.contains("naam") || cleanEffective.contains("name") ||
+            cleanEffective.contains("password") || cleanEffective.contains("pasword") ||
+            cleanEffective.contains("kya hai") || cleanEffective.contains("kaunsa") || cleanEffective.contains("kaun sa") ||
+            cleanEffective.contains("kitna") || cleanEffective.contains("speed") || cleanEffective.contains("connected") ||
+            (cleanEffective.contains("batao") && !cleanEffective.contains(" on") && !cleanEffective.contains("chalu"))
+        val isWifiToggle = (cleanEffective.contains("wifi") || cleanEffective.contains("wi-fi")) &&
             !isWifiQuery &&
-            (clean.contains(" on") || clean.startsWith("on ") || clean.contains("off") ||
-             clean.contains("band") || clean.contains("chalu") || clean.contains("chalao") ||
-             clean.contains("shuru") || clean.contains("toggle") ||
-             clean.contains("connect") || clean.contains("disconnect") ||
-             clean.contains("enable") || clean.contains("disable"))
+            (cleanEffective.contains(" on") || cleanEffective.startsWith("on ") || cleanEffective.contains("off") ||
+             cleanEffective.contains("band") || cleanEffective.contains("chalu") || cleanEffective.contains("chalao") ||
+             cleanEffective.contains("shuru") || cleanEffective.contains("toggle") ||
+             cleanEffective.contains("connect") || cleanEffective.contains("disconnect") ||
+             cleanEffective.contains("enable") || cleanEffective.contains("disable"))
         if (isWifiToggle) {
-            val isOff = clean.contains("band") || clean.contains("off") || clean.contains("disconnect") || clean.contains("disable")
+            val isOff = cleanEffective.contains("band") || cleanEffective.contains("off") || cleanEffective.contains("disconnect") || cleanEffective.contains("disable")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
             val result = if (execute) ExecutionEngine.executeTool(context, "toggle_wifi", args) else JsonObject().apply { addProperty("status", "success") }
             if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_wifi", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
@@ -363,9 +358,9 @@ object OfflineReflexEngine {
         // 6. Bluetooth Toggle
         val isBtAssistantOrStatusQuery = Regex(
             """\b(assistant|gemini|earbud|earbuds|headset|headphone|headphones|tws|neckband|airpods|buds|earphone|earphones|status|connected|connect|check|batao|routing|route|audio|mic|speaker|settings?|kholo|default)\b"""
-        ).containsMatchIn(clean)
-        if (clean.contains("bluetooth") && !isBtAssistantOrStatusQuery) {
-            val isOff = clean.contains("band") || clean.contains("off") || clean.contains("disconnect")
+        ).containsMatchIn(cleanEffective)
+        if (cleanEffective.contains("bluetooth") && !isBtAssistantOrStatusQuery) {
+            val isOff = cleanEffective.contains("band") || cleanEffective.contains("off") || cleanEffective.contains("disconnect")
             val args = JsonObject().apply { addProperty("enable", !isOff) }
             val result = if (execute) ExecutionEngine.executeTool(context, "toggle_bluetooth", args) else JsonObject().apply { addProperty("status", "success") }
             if (execute && !isSuccess(result)) return OfflineReflexResult("toggle_bluetooth", result.get("message")?.asString ?: "Action confirm nahi hua.", false)
@@ -418,9 +413,11 @@ object OfflineReflexEngine {
         }
 
         // 9. Alarm Creation
-        if (clean.contains("alarm") || clean.contains("alaram")) {
-            val hour = extractHour(clean)
-            val minute = extractMinute(clean) ?: 0
+        if ((cleanEffective.contains("alarm") || cleanEffective.contains("alaram")) &&
+            !com.aura.assistant.autonomy.ScheduledActions.hasInvalidCalendarDate(cleanEffective)
+        ) {
+            val hour = extractHour(cleanEffective)
+            val minute = extractMinute(cleanEffective) ?: 0
             if (hour != null) {
                 val args = JsonObject().apply {
                     addProperty("hour", hour)
@@ -441,10 +438,20 @@ object OfflineReflexEngine {
         }
 
         // 9b. Local Reminder Creation (deterministic save when prompt mentions remind/reminder + explicit time)
-        if ((clean.contains("remind") || clean.contains("reminder") || clean.contains("yaad dila")) &&
-            !clean.contains("whatsapp") && !clean.contains("delete") && !clean.contains("cancel")
+        if ((cleanEffective.contains("remind") || cleanEffective.contains("reminder") || cleanEffective.contains("yaad dila")) &&
+            !cleanEffective.contains("whatsapp") && !cleanEffective.contains("delete") && !cleanEffective.contains("cancel") &&
+            !com.aura.assistant.autonomy.ScheduledActions.hasInvalidCalendarDate(cleanEffective)
         ) {
-            val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d)(?:\s*(am|pm))?|\s*(am|pm|baje))\b""", RegexOption.IGNORE_CASE).find(clean)
+            val hasExplicitInvalidClock = Regex("""\b(\d{1,2})(?::(\d{1,2}))?\s*(am|pm|baje)\b""", RegexOption.IGNORE_CASE)
+                .findAll(cleanEffective)
+                .any { m ->
+                    val h = m.groupValues[1].toIntOrNull() ?: 99
+                    val min = m.groupValues[2].toIntOrNull() ?: 0
+                    val per = m.groupValues[3].lowercase()
+                    h !in 0..23 || min !in 0..59 || ((per == "am" || per == "pm") && h !in 1..12)
+                }
+            if (hasExplicitInvalidClock) return null
+            val clockMatch = Regex("""\b([01]?\d|2[0-3])(?::([0-5]\d)(?:\s*(am|pm))?|\s*(am|pm|baje))\b""", RegexOption.IGNORE_CASE).find(cleanEffective)
             if (clockMatch != null) {
                 val rawHour = clockMatch.groupValues[1].toInt()
                 val minute = clockMatch.groupValues[2].toIntOrNull() ?: extractMinute(clean) ?: 0
@@ -539,7 +546,7 @@ object OfflineReflexEngine {
                 val koMatch = Regex("""([A-Za-z][A-Za-z0-9 ]{1,25}?)\s+ko\b""", RegexOption.IGNORE_CASE).find(strippedForRecipient)
                 val recipientQuery = phoneDirect ?: koMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 val quotedMsg = Regex("""["']([^"']{2,200})["']""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
-                val colonMsg = Regex(""":\s*(.{2,160})$""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
+                val colonMsg = Regex("""(?<!\d):\s*(?!\d{2}\b)(.{2,160})$""").find(prompt)?.groupValues?.getOrNull(1)?.trim()
                 val kiMsg = Regex("""\b(?:ki|likho|likhna)\s+[:,\-]?\s*(.{3,160})$""", RegexOption.IGNORE_CASE).find(prompt)?.groupValues?.getOrNull(1)?.trim()
                 val msgText = quotedMsg ?: colonMsg ?: kiMsg ?: if (clean.contains("birthday") || clean.contains("wish")) "Happy Birthday! 🎂🎉" else ""
                 if (recipientQuery.isNotBlank() && msgText.isNotBlank()) {
@@ -877,35 +884,76 @@ object OfflineReflexEngine {
         return null
     }
 
+    internal fun matchesNamedRemoteDevice(headerClean: String, device: com.aura.assistant.sync.IshaDeviceInfo): Boolean {
+        val genericWords = setOf("phone", "device", "mobile", "android", "smartphone", "tablet", "my", "the")
+        val candidates = listOf(device.deviceAlias, device.model)
+            .map { it.trim().lowercase() }
+            .filter { it.length >= 3 && it !in genericWords }
+        if (candidates.isEmpty()) return false
+        return candidates.any { token ->
+            Regex("""(?<![a-z0-9])${Regex.escape(token)}(?![a-z0-9])""").containsMatchIn(headerClean)
+        }
+    }
+
+    internal fun resolveCommandSelfCorrection(text: String): String {
+        val pivotRegex = Regex(
+            """(?:\s*(?:—|--|\.\.\.)\s*(?:nahi|na|actually|sorry|wait|oops|i\s+mean|matlab)?\s*|[,;]\s*(?:nahi|actually|sorry|i\s+mean)\s+|\s+(?:actually|sorry|i\s+mean)\s+)""",
+            RegexOption.IGNORE_CASE
+        )
+        val matches = pivotRegex.findAll(text).toList()
+        if (matches.isEmpty()) return text
+        val last = matches.last()
+        val left = text.substring(0, last.range.first).trim()
+        val right = text.substring(last.range.last + 1).trim()
+        if (right.isBlank() || left.isBlank()) return text
+
+        val domainNouns = listOf(
+            "flashlight", "torch", "volume", "awaaz", "awaj", "sound",
+            "brightness", "roshni", "wifi", "bluetooth", "hotspot",
+            "alarm", "timer", "reminder"
+        )
+        val matchedNoun = domainNouns.firstOrNull { Regex("""\b$it\b""").containsMatchIn(left) }
+        val rightHasValueOrAction = Regex("""\b(on|off|band|chalu|jalao|bujhao|full|max|mute|half|kam|low|up|dim|\d{1,3})\b""")
+            .containsMatchIn(right)
+        return if (matchedNoun != null && !right.contains(matchedNoun) && rightHasValueOrAction) {
+            val dayPrefix = if (Regex("""\b(kal|tomorrow)\b""").containsMatchIn(left) && !right.contains("kal")) "kal " else ""
+            "$dayPrefix$matchedNoun $right".trim()
+        } else {
+            right
+        }
+    }
+
     private fun extractHour(text: String): Int? {
+        val hasPmMarker = text.contains("pm") || text.contains("shaam") || text.contains("raat")
+        val hasExplicitAmPm = Regex("""\b\d{1,2}(?::\d{2})?\s*(am|pm)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
         // Handle "saade X" (X:30), "paune X" (X-0:15 = prev hour + 45min)
         val saadePattern = Pattern.compile("(saade|saadhe|sade)\\s*(\\d{1,2})")
         val saadeMatcher = saadePattern.matcher(text)
         if (saadeMatcher.find()) {
-            var h = saadeMatcher.group(2)?.toIntOrNull() ?: 0
-            if (text.contains("pm") || text.contains("shaam") || text.contains("raat")) {
-                if (h in 1..11) h += 12
-            }
-            return h.coerceIn(0, 23)
+            var h = saadeMatcher.group(2)?.toIntOrNull() ?: return null
+            if (h !in 0..23 || (hasExplicitAmPm && h !in 1..12)) return null
+            if (hasPmMarker && h in 1..11) h += 12
+            return h
         }
         val paPattern = Pattern.compile("(paune|paon)\\s*(\\d{1,2})")
         val paMatcher = paPattern.matcher(text)
         if (paMatcher.find()) {
-            // "paune 7" = 6:45, so hour is X-1
-            var h = (paMatcher.group(2)?.toIntOrNull() ?: 1) - 1
-            if (text.contains("pm") || text.contains("shaam") || text.contains("raat")) {
-                if (h in 1..11) h += 12
-            }
-            return h.coerceIn(0, 23)
+            val raw = paMatcher.group(2)?.toIntOrNull() ?: return null
+            if (raw !in 1..23 || (hasExplicitAmPm && raw !in 1..12)) return null
+            var h = (raw - 1)
+            if (hasPmMarker && h in 1..11) h += 12
+            return h
         }
-        val p = Pattern.compile("(\\d{1,2})\\s*(baje|am|pm|:)?")
+        val p = Pattern.compile("\\b(\\d{1,2})\\s*(baje|am|pm|:)?")
         val m = p.matcher(text)
         if (m.find()) {
             var h = m.group(1)?.toIntOrNull() ?: return null
-            if (text.contains("pm") || text.contains("shaam") || text.contains("raat")) {
-                if (h in 1..11) h += 12
-            }
-            return h.coerceIn(0, 23)
+            val period = m.group(2)?.lowercase() ?: ""
+            if (h !in 0..23) return null
+            if ((period == "am" || period == "pm") && h !in 1..12) return null
+            if ((period == "pm" || hasPmMarker) && h in 1..11) h += 12
+            if (period == "am" && h == 12) h = 0
+            return h
         }
         return null
     }

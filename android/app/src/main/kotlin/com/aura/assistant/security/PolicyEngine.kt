@@ -30,7 +30,20 @@ object PolicyEngine {
     private val RECIPIENT_TOOLS = setOf(
         "make_call", "send_sms", "send_whatsapp", "send_whatsapp_media", "schedule_message_task"
     )
-    private val MESSAGE_BODY_REQUIRED_TOOLS = setOf("send_sms", "schedule_message_task")
+    private val MESSAGE_BODY_REQUIRED_TOOLS = setOf(
+        "send_sms", "schedule_message_task", "send_whatsapp", "instagram_send_dm"
+    )
+    private val HIGH_CONFIRM_EXTRA_TOOLS = setOf(
+        "make_call", "accept_call", "decline_call", "chat_on_whatsapp",
+        "start_continuous_chat", "instagram_send_dm", "instagram_comment_post", "instagram_post_story",
+        "whatsapp_post_status", "whatsapp_trigger_backup", "whatsapp_open_settings",
+        "empty_recycle_bin", "manage_app_storage", "send_sos", "emergency_sos",
+        "upi_payment_control", "shopping_control", "food_delivery_control", "ride_booking_control",
+        "twitter_control", "telegram_action",
+        "clear_chrome_history", "clear_youtube_history", "clear_whatsapp_chat", "clear_notifications"
+    )
+    private val SHORT_EMERGENCY_CODES = setOf("100", "101", "102", "108", "112", "911")
+    private val PHONE_CHARS_ONLY_REGEX = Regex("""^[+\d\s().\-*#]+$""")
     private val CREATIVE_PROMPT_REGEX = Regex(
         """\b(title|titles|caption|captions|script|ideas|suggest|draft|soch)\b""",
         RegexOption.IGNORE_CASE
@@ -43,19 +56,14 @@ object PolicyEngine {
     fun evaluate(toolName: String, riskLevel: RiskLevel): PolicyDecision {
         if (riskLevel == RiskLevel.CRITICAL) return PolicyDecision.DENY_UNSAFE
         if (toolName.startsWith("delete_") || toolName.startsWith("send_") ||
-            toolName in setOf("make_call", "accept_call", "decline_call", "chat_on_whatsapp",
-                "start_continuous_chat", "instagram_send_dm", "instagram_comment_post", "instagram_post_story", "whatsapp_post_status")) {
+            toolName.startsWith("clear_") || toolName in HIGH_CONFIRM_EXTRA_TOOLS) {
             return PolicyDecision.REQUIRE_CONFIRMATION
         }
-        return when (toolName) {
-            "empty_recycle_bin", "manage_app_storage" -> PolicyDecision.REQUIRE_CONFIRMATION
-            "send_sos", "emergency_sos" -> PolicyDecision.REQUIRE_CONFIRMATION
-            else -> when (riskLevel) {
-                RiskLevel.LOW -> PolicyDecision.ALLOW_AUTOMATIC
-                RiskLevel.MEDIUM -> PolicyDecision.ALLOW_AUTOMATIC
-                RiskLevel.HIGH -> PolicyDecision.REQUIRE_CONFIRMATION
-                RiskLevel.CRITICAL -> PolicyDecision.DENY_UNSAFE
-            }
+        return when (riskLevel) {
+            RiskLevel.LOW -> PolicyDecision.ALLOW_AUTOMATIC
+            RiskLevel.MEDIUM -> PolicyDecision.ALLOW_AUTOMATIC
+            RiskLevel.HIGH -> PolicyDecision.REQUIRE_CONFIRMATION
+            RiskLevel.CRITICAL -> PolicyDecision.DENY_UNSAFE
         }
     }
 
@@ -102,6 +110,28 @@ object PolicyEngine {
                     reason = "recipient_missing",
                     clarificationPrompt = "Kisko bhejna ya call karna hai Boss? Poora naam ya number batayein."
                 )
+            }
+            if (recipient.split(',', ';').count { it.isNotBlank() } > 2) {
+                return PolicyAssessment(
+                    decision = PolicyDecision.DENY_UNSAFE,
+                    riskLevel = RiskLevel.CRITICAL,
+                    confidencePercent = 95,
+                    reason = "bulk_spam_denied",
+                    clarificationPrompt = "Bulk ya mass messaging safety policy ke khilaf hai Boss."
+                )
+            }
+            if (PHONE_CHARS_ONLY_REGEX.matches(recipient) || recipient.startsWith("+")) {
+                val digits = recipient.filter { it.isDigit() }
+                val isKnownShortEmergency = digits in SHORT_EMERGENCY_CODES && toolName == "make_call"
+                if (!isKnownShortEmergency && (digits.length < 7 || digits.length > 15 || digits.all { it == '0' })) {
+                    return PolicyAssessment(
+                        decision = PolicyDecision.DENY_UNSAFE,
+                        riskLevel = RiskLevel.HIGH,
+                        confidencePercent = 90,
+                        reason = "malformed_phone_number",
+                        clarificationPrompt = "Phone number '$recipient' valid nahi lag raha Boss. Sahi 7–15 digit number batayein."
+                    )
+                }
             }
             if (candidateMatchCount != null && candidateMatchCount > 1) {
                 return PolicyAssessment(

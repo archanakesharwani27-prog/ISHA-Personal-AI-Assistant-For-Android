@@ -566,8 +566,13 @@ object IshaAuthManager {
             getGoogleSignInClient(context).signOut()
         } catch (_: Exception) {}
 
-        // Clear local session preferences
+        // Clear local session preferences & volatile cross-account caches
         sessionPrefs?.edit()?.clear()?.apply()
+        com.aura.assistant.ai.IshaContactMemoryManager.resetRuntimeCache()
+        com.aura.assistant.ai.IshaVoiceContextBridge.clear()
+        com.aura.assistant.ai.IshaMemoryManager.lastAction = null
+        com.aura.assistant.security.ConfirmationEngine.cancel()
+        com.aura.assistant.security.ConfirmationEngine.disarmVoiceConfirmation()
 
         _sessionState.value = UserProfile(isLoggedIn = false)
         Log.i(TAG, "User logged out (uid=$currentUid)")

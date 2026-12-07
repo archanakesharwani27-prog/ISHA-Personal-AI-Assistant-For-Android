@@ -13,6 +13,36 @@ object ToolRegistry {
 
     private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    private val CRITICAL_RISK_TOOLS = setOf(
+        "uninstall_app", "wipe_user_data", "factory_reset", "erase_device"
+    )
+
+    private val HIGH_CONFIRM_TOOLS = setOf(
+        "empty_recycle_bin", "manage_app_storage", "delete_whatsapp_media",
+        "delete_file", "delete_local_file",
+        "clear_chrome_history", "clear_youtube_history", "clear_whatsapp_chat", "clear_notifications",
+        "emergency_sos", "send_sos",
+        "upi_payment_control", "shopping_control", "food_delivery_control", "ride_booking_control",
+        "send_whatsapp", "send_whatsapp_media", "send_sms", "send_email", "make_call",
+        "schedule_message_task", "chat_on_whatsapp", "start_continuous_chat",
+        "instagram_send_dm", "instagram_comment_post", "instagram_post_story",
+        "whatsapp_post_status", "whatsapp_trigger_backup",
+        "twitter_control", "telegram_action"
+    )
+
+    private fun resolveRiskProfile(name: String, isMcp: Boolean = false): Pair<RiskLevel, Boolean> = when {
+        name in CRITICAL_RISK_TOOLS -> Pair(RiskLevel.CRITICAL, true)
+        name in HIGH_CONFIRM_TOOLS -> Pair(RiskLevel.HIGH, true)
+        isMcp && (
+            name.contains("delete") || name.contains("drop") || name.contains("remove") ||
+                name.contains("write") || name.contains("send") || name.contains("upload") || name.contains("export")
+            ) -> Pair(RiskLevel.HIGH, true)
+        isMcp -> Pair(RiskLevel.MEDIUM, false)
+        name.startsWith("delete_") || name.startsWith("send_") || name.startsWith("clear_") -> Pair(RiskLevel.HIGH, true)
+        name.startsWith("toggle_") || name.startsWith("set_") || name.startsWith("create_") -> Pair(RiskLevel.MEDIUM, false)
+        else -> Pair(RiskLevel.LOW, false)
+    }
+
     private fun ensureInitialized() {
         if (initialized.compareAndSet(false, true)) {
             try {
@@ -34,15 +64,7 @@ object ToolRegistry {
                         else -> ToolCategory.SYSTEM
                     }
 
-                    val (riskLevel, requiresConfirm) = when (name) {
-                        "empty_recycle_bin", "manage_app_storage", "delete_whatsapp_media" -> Pair(RiskLevel.HIGH, true)
-                        "send_sos" -> Pair(RiskLevel.HIGH, true)
-                        "uninstall_app", "wipe_user_data" -> Pair(RiskLevel.CRITICAL, true)
-                        else -> when {
-                            name.startsWith("toggle_") || name.startsWith("set_") || name.startsWith("create_") -> Pair(RiskLevel.MEDIUM, false)
-                            else -> Pair(RiskLevel.LOW, false)
-                        }
-                    }
+                    val (riskLevel, requiresConfirm) = resolveRiskProfile(name)
 
                     tools[name] = IshaToolAdapter(
                         id = name,
@@ -62,12 +84,7 @@ object ToolRegistry {
 
     fun createDynamicTool(name: String): AuraTool {
         val mcpDesc = com.aura.assistant.plugins.McpClientManager.getToolDescriptor(exposedToolName = name)
-        val (riskLevel, requiresConfirm) = when {
-            name in setOf("empty_recycle_bin", "manage_app_storage", "delete_whatsapp_media", "send_sos") -> Pair(RiskLevel.HIGH, true)
-            mcpDesc != null && (name.contains("delete") || name.contains("drop") || name.contains("remove")) -> Pair(RiskLevel.HIGH, false)
-            mcpDesc != null -> Pair(RiskLevel.MEDIUM, false)
-            else -> Pair(RiskLevel.LOW, false)
-        }
+        val (riskLevel, requiresConfirm) = resolveRiskProfile(name, isMcp = mcpDesc != null)
         val dynamicTool = IshaToolAdapter(
             id = name,
             name = name,

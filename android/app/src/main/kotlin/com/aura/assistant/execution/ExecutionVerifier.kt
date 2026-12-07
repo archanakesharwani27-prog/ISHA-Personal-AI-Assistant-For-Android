@@ -498,8 +498,109 @@ object ExecutionVerifier {
                         method = if (ok && status == "success") "a11y_youtube_action_verified" else "dispatch_only"
                     )
                 }
+                "set_clipboard" -> {
+                    val expected = arguments.get("text")?.asString
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    val actual = clipboard?.primaryClip?.getItemAt(0)?.text?.toString()
+                    val verified = status == "success" && (expected == null || (clipboard == null) || actual == expected)
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = if (verified) "Clipboard updated." else "Clipboard state mismatch or unavailable.",
+                        method = "clipboard_manager_readback"
+                    )
+                }
+                "remember_contact" -> {
+                    val contactName = executionResult?.get("name")?.asString?.trim()
+                        ?: arguments.get("name")?.asString?.trim().orEmpty()
+                    val savedEntry = if (contactName.isNotEmpty()) {
+                        com.aura.assistant.ai.IshaContactMemoryManager.getContactByName(context, contactName)
+                    } else null
+                    val verified = status == "success" && savedEntry != null
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = if (verified) "Contact '${savedEntry!!.name}' persisted in vault."
+                        else "Contact memory entry not confirmed.",
+                        method = "contact_memory_readback"
+                    )
+                }
+                "toggle_message_announcements" -> {
+                    val expected = executionResult?.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean
+                    val prefs = context.getSharedPreferences("aura_settings", Context.MODE_PRIVATE)
+                    val actual = if (prefs.contains("message_speak_enabled")) prefs.getBoolean("message_speak_enabled", false) else null
+                    val verified = status == "success" && expected != null && actual == expected
+                    VerificationEvidence(
+                        verified = verified,
+                        observedState = "Message announcements state=${actual ?: "unknown"} (expected=$expected).",
+                        method = "announcement_pref_readback"
+                    )
+                }
+                "get_running_apps" -> {
+                    val hasList = status == "success" && executionResult?.has("apps") == true
+                    VerificationEvidence(
+                        verified = hasList,
+                        observedState = if (hasList) "Installed/running applications queried via PackageManager."
+                        else "Applications list unavailable.",
+                        method = "package_manager_query"
+                    )
+                }
+                "stop_continuous_chat" -> VerificationEvidence(
+                    verified = status == "success",
+                    observedState = executionResult?.get("message")?.asString ?: "Continuous WhatsApp reply monitoring stopped.",
+                    method = "continuous_chat_state"
+                )
+                "run_named_routine" -> {
+                    val ok = status == "success" && executionResult?.get("verified")?.asBoolean != false
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = executionResult?.get("message")?.asString ?: "Routine execution checked.",
+                        method = "routine_execution_status"
+                    )
+                }
+                "dispatch_remote_command" -> VerificationEvidence(
+                    verified = status == "success",
+                    observedState = executionResult?.get("message")?.asString ?: "Remote command queued.",
+                    method = "cross_device_relay_status"
+                )
+                "lock_device" -> {
+                    val isRemote = arguments.get("target_device")?.asString?.trim()?.let {
+                        it.isNotEmpty() && !it.equals("this", true) && !it.equals("current", true) && !it.equals("local", true)
+                    } == true
+                    if (isRemote) {
+                        VerificationEvidence(false, executionResult?.get("message")?.asString ?: "Remote lock dispatched.", "dispatch_only")
+                    } else {
+                        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                        val verified = status == "success" && (km == null || km.isKeyguardLocked)
+                        VerificationEvidence(
+                            verified = verified,
+                            observedState = if (verified) "Device lock confirmed." else "Device lock could not be confirmed via KeyguardManager.",
+                            method = "keyguard_lock_readback"
+                        )
+                    }
+                }
+                "check_app_update" -> {
+                    val ok = status == "success" && executionResult?.has("latest_version") == true
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = executionResult?.get("message")?.asString ?: "App update check completed.",
+                        method = "update_check_response"
+                    )
+                }
+                "synthesize_action" -> {
+                    val ok = status == "success" && executionResult?.get("verified")?.asBoolean == true
+                    VerificationEvidence(
+                        verified = ok,
+                        observedState = executionResult?.get("message")?.asString ?: "Synthesized action status.",
+                        method = if (ok) "synthesized_action_verified" else "dispatch_only"
+                    )
+                }
+                "organize_gallery" -> VerificationEvidence(
+                    verified = false,
+                    observedState = executionResult?.get("message")?.asString ?: "Gallery organization is unsupported on device.",
+                    method = "unsupported_capability_boundary"
+                )
+                "clear_chrome_history", "clear_youtube_history",
                 "delete_file", "share_media", "cross_app_workflow" -> {
-                    VerificationEvidence(false, "Action ka final result confirm nahi hua.", "dispatch_only")
+                    VerificationEvidence(false, executionResult?.get("message")?.asString ?: "Action ka final result confirm nahi hua.", "dispatch_only")
                 }
 
                 else -> {

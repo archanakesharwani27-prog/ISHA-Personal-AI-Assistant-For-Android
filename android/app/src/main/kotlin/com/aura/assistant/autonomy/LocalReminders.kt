@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.aura.assistant.memory.MemoryAccount
 import com.google.gson.Gson
 import java.util.Calendar
 import java.util.UUID
@@ -22,16 +23,18 @@ data class LocalReminder(
 object LocalReminders {
     private const val CHANNEL = "local_reminders"
     private val gson = Gson()
-    private fun prefs(context: Context) = context.getSharedPreferences(CHANNEL, Context.MODE_PRIVATE)
-    private fun alarm(context: Context) = context.getSystemService(AlarmManager::class.java)
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("${MemoryAccount.current(context)}_$CHANNEL", Context.MODE_PRIVATE)
+    private fun alarm(context: Context): AlarmManager? = context.getSystemService(AlarmManager::class.java)
 
     fun all(context: Context): List<LocalReminder> = prefs(context).all.values.mapNotNull { raw ->
         runCatching { gson.fromJson(raw as String, LocalReminder::class.java) }.getOrNull()
     }.sortedBy { it.due }
 
     private fun signal(context: Context, id: String, action: String): PendingIntent {
-        val intent = Intent(context, LocalReminderReceiver::class.java).setAction(action)
-            .setData(android.net.Uri.fromParts("isha-reminder", id, null))
+        val intent = Intent(context, LocalReminderReceiver::class.java)
+        intent.action = action
+        intent.data = android.net.Uri.fromParts("isha-reminder", id, null)
         return PendingIntent.getBroadcast(context, id.hashCode(), intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
@@ -51,20 +54,21 @@ object LocalReminders {
     }
 
     fun exact(context: Context): Boolean =
-        Build.VERSION.SDK_INT < 31 || alarm(context).canScheduleExactAlarms()
+        Build.VERSION.SDK_INT < 31 || alarm(context)?.canScheduleExactAlarms() == true
 
     private fun schedule(context: Context, item: LocalReminder) {
+        val mgr = alarm(context) ?: return
         val pending = signal(context, item.id, "deliver")
         val due = item.due.coerceAtLeast(System.currentTimeMillis())
         if (exact(context)) {
             try {
-                alarm(context).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, pending)
+                mgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, pending)
                 return
             } catch (_: SecurityException) {
                 // Exact alarm access can be revoked between the check and the call.
             }
         }
-        alarm(context).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, pending)
+        mgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, due, pending)
     }
 
     @Synchronized
@@ -84,7 +88,18 @@ object LocalReminders {
     @Synchronized
     fun cancel(context: Context, id: String) {
         check(prefs(context).edit().remove(id).commit())
-        alarm(context).cancel(signal(context, id, "deliver"))
+        val mgr = alarm(context) ?: return
+        mgr.cancel(signal(context, id, "deliver"))
+    }
+
+    @Synchronized
+    fun clearCurrentAccount(context: Context) {
+        val existing = all(context)
+        val mgr = alarm(context)
+        if (mgr != null) {
+            existing.forEach { mgr.cancel(signal(context, it.id, "deliver")) }
+        }
+        prefs(context).edit().clear().commit()
     }
 
     fun restore(context: Context) = all(context).forEach { schedule(context, it) }

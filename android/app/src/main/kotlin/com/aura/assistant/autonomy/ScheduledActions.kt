@@ -191,9 +191,56 @@ object ScheduledActions {
         }
     }
 
+    private val INVALID_DATE_MONTH_DAY_REGEX = Regex(
+        """\b(\d{1,2})\s*(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\b(?:\s*,?\s*(\d{4}))?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INVALID_DATE_NAME_FIRST_REGEX = Regex(
+        """\b(jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)\s+(\d{1,2})\b(?:\s*,?\s*(\d{4}))?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasInvalidCalendarDate(text: String): Boolean {
+        fun maxDaysForMonth(monthToken: String, year: Int?): Int = when {
+            monthToken.startsWith("feb") -> {
+                if (year != null && (year % 4 != 0 || (year % 100 == 0 && year % 400 != 0))) 28 else 29
+            }
+            monthToken.startsWith("apr") || monthToken.startsWith("jun") ||
+                monthToken.startsWith("sep") || monthToken.startsWith("nov") -> 30
+            else -> 31
+        }
+        for (m in INVALID_DATE_MONTH_DAY_REGEX.findAll(text)) {
+            val day = m.groupValues[1].toIntOrNull() ?: continue
+            val month = m.groupValues[2].lowercase(Locale.ROOT)
+            val year = m.groupValues[3].toIntOrNull()
+            if (day !in 1..maxDaysForMonth(month, year)) return true
+        }
+        for (m in INVALID_DATE_NAME_FIRST_REGEX.findAll(text)) {
+            val month = m.groupValues[1].lowercase(Locale.ROOT)
+            val day = m.groupValues[2].toIntOrNull() ?: continue
+            val year = m.groupValues[3].toIntOrNull()
+            if (day !in 1..maxDaysForMonth(month, year)) return true
+        }
+        return false
+    }
+
     fun parseDueMillis(dueTimeRaw: String, dayOffset: Int = 0, nowMillis: Long = System.currentTimeMillis()): Long? {
         val raw = dueTimeRaw.trim().lowercase(Locale.ROOT)
-        if (raw.isBlank()) return null
+        if (raw.isBlank() || hasInvalidCalendarDate(raw)) return null
+
+        Regex("""\b(\d{1,2}):(\d{1,2})\s*(am|pm)?\b""", RegexOption.IGNORE_CASE).find(raw)?.let { badClock ->
+            val h = badClock.groupValues[1].toIntOrNull() ?: return null
+            val min = badClock.groupValues[2].toIntOrNull() ?: return null
+            val period = badClock.groupValues[3]
+            if (h !in 0..23 || min !in 0..59) return null
+            if (period.isNotBlank() && h !in 1..12) return null
+        }
+        Regex("""(?:^|[^:\d])(\d{1,2})\s*(am|pm|baje)\b""", RegexOption.IGNORE_CASE).find(raw)?.let { badHour ->
+            val h = badHour.groupValues[1].toIntOrNull() ?: return null
+            val period = badHour.groupValues[2].lowercase(Locale.ROOT)
+            if (h !in 0..23) return null
+            if ((period == "am" || period == "pm") && h !in 1..12) return null
+        }
 
         // Relative durations first (e.g. "+1 min", "1 minute baad", "in 2 minutes", "30 sec")
         val relRegex = Regex(

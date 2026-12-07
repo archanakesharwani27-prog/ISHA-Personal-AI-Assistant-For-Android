@@ -415,8 +415,12 @@ object McpClientManager {
         if (cleanName.isBlank()) {
             return Result.failure(IllegalArgumentException("MCP server naam khali nahi ho sakta Boss."))
         }
-        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("Valid http:// ya https:// MCP URL daalein Boss."))
+        val parsedUri = runCatching { java.net.URI(cleanUrl) }.getOrNull()
+        val scheme = parsedUri?.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = parsedUri?.host?.lowercase(Locale.ROOT).orEmpty()
+        val isLoopback = host in setOf("localhost", "127.0.0.1", "10.0.2.2", "::1", "[::1]")
+        if (scheme != "https" && !(scheme == "http" && isLoopback)) {
+            return Result.failure(IllegalArgumentException("Security: remote MCP server ke liye sirf https:// (ya local localhost/127.0.0.1) URL allowed hai Boss."))
         }
 
         val resolvedId = serverId?.takeIf { it.isNotBlank() } ?: run {
@@ -574,11 +578,16 @@ object McpClientManager {
             }
             val (callResp, _) = sendJsonRpc(cfg, "tools/call", callParams, sessionId = sessionId)
             val (ok, verified, outputText) = extractToolCallOutput(callResp)
+            val framedOutput = if (ok) {
+                com.aura.assistant.ai.IshaMemoryManager.wrapUntrustedData("mcp:${tool.remoteName}", outputText)
+            } else {
+                outputText
+            }
             resultOut.addProperty("status", if (ok) "success" else "error")
             resultOut.addProperty("verified", verified)
             resultOut.addProperty("mcp_server", tool.serverName)
             resultOut.addProperty("remote_tool", tool.remoteName)
-            resultOut.addProperty("message", outputText)
+            resultOut.addProperty("message", framedOutput)
         } catch (e: Exception) {
             Log.e(TAG, "MCP tools/call failed for ${tool.remoteName}: ${e.message}")
             resultOut.addProperty("status", "error")

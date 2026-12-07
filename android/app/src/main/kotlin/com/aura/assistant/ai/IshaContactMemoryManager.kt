@@ -59,6 +59,13 @@ object IshaContactMemoryManager {
     private val contactsMap = java.util.concurrent.ConcurrentHashMap<String, IshaContactEntry>()
     private var loadedAccount: String? = null
 
+    /** Clears runtime cache on logout/account switch so vault reloads from disk for active UID. */
+    @Synchronized
+    fun resetRuntimeCache() {
+        contactsMap.clear()
+        loadedAccount = null
+    }
+
     /**
      * Initializes the contact memory from disk vault.
      */
