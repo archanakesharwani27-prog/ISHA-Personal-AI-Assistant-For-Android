@@ -672,16 +672,19 @@ object OfflineReflexEngine {
         val isMediaPlay = (clean.contains("chalao") || clean.contains("play") || clean.contains("baja do") || clean.contains("chala do") || clean.contains("laga do")) &&
                           (clean.contains("melodify") || clean.contains("spotify") || clean.contains("gaana") || clean.contains("youtube") || clean.contains("music") || clean.contains("song"))
         if (isMediaPlay) {
+            val explicitGaanaApp = clean.contains("gaana app") ||
+                Regex("""\b(?:on|in|pe|par|pr|me|mein)\s+gaana\b|\bgaana\s+(?:app|pe|par|pr|me|mein)\b""").containsMatchIn(clean)
             val app = when {
+                clean.contains("youtube") -> "YouTube"
                 clean.contains("melodify") -> "Melodify"
                 clean.contains("spotify") -> "Spotify"
-                clean.contains("gaana") -> "Gaana"
                 clean.contains("jio") || clean.contains("saavn") -> "JioSaavn"
                 clean.contains("wynk") -> "Wynk"
+                explicitGaanaApp -> "Gaana"
                 else -> "YouTube"
             }
             val songQuery = clean
-                .replace(Regex("""\b(melodify|spotify|gaana|jiosaavn|wynk|youtube|music|app|pe|par|me|mein|song|gaana|chalao|play|karo|karke|dekho|do|baja|laga|shuru|please)\b"""), " ")
+                .replace(Regex("""\b(melodify|spotify|gaana|jiosaavn|wynk|youtube|music|app|pe|par|pr|me|mein|song|gaana|chalao|play|karo|karke|kardo|dekho|do|baja|laga|shuru|please|pls|plz|merko|mereko|mujhe|jldi|jaldi|bhai|yaar|boss)\b"""), " ")
                 .trim()
                 .replace(Regex("\\s+"), " ")
 

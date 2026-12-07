@@ -1029,7 +1029,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 val rec = SpeechRecognizer.createSpeechRecognizer(app)
                 offlineRecognizer = rec
                 _offlineVoiceState.value = AuraLiveState.LISTENING
-                _offlineVoiceTranscript.value = if (hasBtRoute) "Offline BT Mode • Boliye Boss..." else "Offline Mode • Boliye Boss..."
+                _offlineVoiceTranscript.value = "Listening..."
                 _offlineVoiceAmplitude.value = 0.2f
 
                 rec.setRecognitionListener(object : RecognitionListener {

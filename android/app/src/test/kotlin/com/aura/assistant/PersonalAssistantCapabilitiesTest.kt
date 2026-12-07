@@ -988,5 +988,19 @@ class PersonalAssistantCapabilitiesTest {
         assertNotNull(torchDevanagariPlan)
         assertEquals("toggle_flashlight", torchDevanagariPlan!!.first().name)
         assertEquals(true, torchDevanagariPlan.first().arguments.get("enable")?.asBoolean)
+
+        val misspelledCompoundPlan = LocalCommandPlanner.parse("volum ful aur brihtnes km krdo")
+        assertNotNull(misspelledCompoundPlan)
+        assertEquals(listOf("set_volume", "set_brightness"), misspelledCompoundPlan!!.map { it.name })
+        assertEquals(100, misspelledCompoundPlan[0].arguments.get("level_percent")?.asInt)
+        assertEquals(25, misspelledCompoundPlan[1].arguments.get("level_percent")?.asInt)
+
+        val torchOffBroken = LocalCommandPlanner.parse("tarch bnd krdo")
+        assertNotNull(torchOffBroken)
+        assertEquals("toggle_flashlight", torchOffBroken!!.single().name)
+        assertEquals(false, torchOffBroken.single().arguments.get("enable")?.asBoolean)
+
+        val extractedCity = com.aura.assistant.ai.IshaWeatherEngine.extractRequestedPlace("aaj mumbai me mausm kesa rhega btao")
+        assertEquals("mumbai", extractedCity.lowercase())
     }
 }

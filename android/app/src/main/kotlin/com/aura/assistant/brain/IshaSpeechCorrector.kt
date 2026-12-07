@@ -25,7 +25,8 @@ object IshaSpeechCorrector {
         Regex("""(?i)\bhot\s*spot\b|हॉटस्पॉट|हॉट\s*स्पॉट""") to "hotspot",
         Regex("""(?i)\bscreen\s*shot\b|स्क्रीनशॉट|स्क्रीन\s*शॉट""") to "screenshot",
         Regex("""(?i)\bdo\s+not\s+disturb\b""") to "dnd",
-        Regex("""(?i)\b(?:c\s*r\s*a\s*z\s*y|k\s*r\s*e\s*j\s*i|k\s*r\s*e\s*z\s*y)\s*(?:x\s*y\s*z|e\s*x\s*e\s*l\s*z|x\s*l\s*g|x\s*y\s*j)\b|क्रे[\s\u200c]*जी\s*एक्स[\s\S]{0,10}जी|क्रेजी\s*एक्स\s*वाई\s*जेड|क्रेज़ी\s*एक्सवाईजेड""") to "crazy xyz"
+        Regex("""(?i)\b(?:lga|laga)\s*do\b""") to "laga do",
+        Regex("""(?i)\b(?:c\s*r\s*a\s*z\s*y|k\s*r\s*e\s*j\s*i|k\s*r\s*e\s*z\s*y)\s*(?:x\s*y\s*z|e\s*x\s*e\s*l\s*z|x\s*l\s*g|x\s*y\s*j)\b|क्रे[\s\u200c]*जी\s*एक्स[^\n.!?]{0,10}जी|क्रेजी\s*एक्स\s*वाई\s*जेड|क्रेज़ी\s*एक्सवाईजेड""") to "crazy xyz"
     )
 
     private val DEVANAGARI_WORD_MAP: Map<String, String> = mapOf(
@@ -198,7 +199,43 @@ object IshaSpeechCorrector {
         "weathr" to "weather",
         "follw" to "follow",
         "follo" to "follow",
-        "notificaton" to "notification"
+        "notificaton" to "notification",
+        "alrm" to "alarm",
+        "brihtnes" to "brightness",
+        "britnes" to "brightness",
+        "tarch" to "torch",
+        "torc" to "torch",
+        "intenet" to "internet",
+        "intrnet" to "internet",
+        "khlo" to "kholo",
+        "chlao" to "chalao",
+        "chla" to "chalao",
+        "bje" to "baje",
+        "lga" to "laga",
+        "jla" to "jala",
+        "krdo" to "kardo",
+        "kro" to "karo",
+        "btao" to "batao",
+        "km" to "kam",
+        "ful" to "full",
+        "pr" to "par",
+        "mseg" to "message",
+        "mesg" to "message",
+        "msj" to "message",
+        "bhej" to "bhej",
+        "bhjo" to "bhejo",
+        "bnd" to "band",
+        "bnad" to "band",
+        "bnnd" to "band",
+        "krd" to "kardo",
+        "kdo" to "kardo",
+        "krde" to "karde",
+        "bujh" to "bujhao",
+        "bjha" to "bujhao",
+        "nyya" to "naya",
+        "gnna" to "gaana",
+        "gana" to "gaana",
+        "ret" to "rate"
     )
 
     private val FUZZY_COMMAND_VOCAB: List<String> = listOf(

@@ -205,44 +205,6 @@ fun IshaVoiceScreen(
                     letterSpacing = 1.sp
                 )
             )
-
-            if (bluetoothStatus.connected) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    color = if (bluetoothStatus.routeActive && !bluetoothStatus.speakerOverride) {
-                        Color(0xFF0EA5E9).copy(alpha = 0.18f)
-                    } else {
-                        Color.White.copy(alpha = 0.08f)
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        if (bluetoothStatus.routeActive && !bluetoothStatus.speakerOverride) {
-                            Color(0xFF38BDF8).copy(alpha = 0.55f)
-                        } else {
-                            Color.White.copy(alpha = 0.18f)
-                        }
-                    ),
-                    modifier = Modifier.clickable {
-                        onToggleBluetoothRoute()
-                        feedbackMessage = if (bluetoothStatus.speakerOverride) "Switched audio to Bluetooth" else "Switched audio to Phone Speaker"
-                    }
-                ) {
-                    Text(
-                        text = if (bluetoothStatus.speakerOverride) {
-                            "🔊 Phone Speaker • Tap for ${bluetoothStatus.deviceName.ifBlank { "Bluetooth" }}"
-                        } else {
-                            "🎧 ${bluetoothStatus.routeLabel}"
-                        },
-                        color = Color.White.copy(alpha = 0.90f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-
         }
 
         // ── 3. Center Stage (Cosmic Energy Orb + Live Transcript) ───────────────
@@ -300,13 +262,13 @@ fun IshaVoiceScreen(
 
                 val statusText = when {
                     isMuted -> "Microphone muted"
-                    liveState == AuraLiveState.CONNECTING -> "Connecting to ISHA Live..."
-                    liveState == AuraLiveState.LISTENING -> "Sun rahi hai"
-                    liveState == AuraLiveState.THINKING -> "Kaam chal raha hai"
+                    liveState == AuraLiveState.CONNECTING -> "Connecting..."
+                    liveState == AuraLiveState.LISTENING -> "Listening..."
+                    liveState == AuraLiveState.THINKING -> "Thinking..."
                     liveState == AuraLiveState.SPEAKING -> "Speaking..."
                     liveState == AuraLiveState.ERROR -> "Connection issue • Tap to reconnect"
                     liveState == AuraLiveState.IDLE -> "Ready • Tap to speak"
-                    else -> "Sun rahi hai"
+                    else -> "Listening..."
                 }
 
                 Text(

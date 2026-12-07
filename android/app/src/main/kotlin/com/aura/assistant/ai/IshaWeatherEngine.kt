@@ -92,7 +92,7 @@ object IshaWeatherEngine {
             ?.replace(Regex("""[?!.,]+"""), " ")
             ?.replace(
                 Regex(
-                    """\b(weather|mausam|mosam|forecast|temperature|temp|barish|baarish|rain|raining|hogi|hoga|honge|chances?|thand|garmi|humidity|wind|hawa|aaj|kal|parso|abhi|today|tomorrow|tonight|now|right|will|it|there|be|is|are|was|were|ka|ki|ke|ko|kya|kab|kitna|kitni|kitne|kaisa|kaisi|hai|hain|ho|batao|bata|de|do|check|current|live|please|boss|isha|yahan|wahan|waha|iska|uska|mein|me|par|pe|in|at|of|for|on)\b""",
+                    """\b(weather|mausam|mosam|mausm|forecast|temperature|temp|barish|baarish|rain|raining|hogi|hoga|honge|rahega|rhega|rehga|rahegi|rhegi|chances?|thand|garmi|humidity|wind|hawa|aaj|kal|parso|abhi|today|tomorrow|tonight|now|right|will|it|there|be|is|are|was|were|ka|ki|ke|ko|kya|kab|kitna|kitni|kitne|kaisa|kesa|kaisi|kesi|kaise|hai|hain|ho|batao|btao|bataiye|btaiye|bata|de|do|dekho|check|current|live|please|jldi|jaldi|bhai|yaar|boss|isha|yahan|wahan|waha|iska|uska|mein|me|par|pe|pr|in|at|of|for|on)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 " "
