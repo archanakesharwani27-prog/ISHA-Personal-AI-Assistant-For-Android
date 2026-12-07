@@ -114,12 +114,12 @@ open class IshaAccessibilityService : AccessibilityService() {
             "विज्ञापन छोड़ें"
         )
 
-        // General dialog, ad overlay, and popup dismissal hints
+        // General dialog, ad overlay, and popup dismissal hints (exclude bare "skip" so player seek/chapter buttons aren't pressed)
         val INTERRUPTING_DIALOG_HINTS = listOf(
-            "skip ad", "skip ads", "skip in", "skip", "विज्ञापन छोड़ें",
+            "skip ad", "skip ads", "skip in", "विज्ञापन छोड़ें",
             "not now", "dismiss", "maybe later", "cancel", "close", "no thanks",
             "later", "रद्द करें", "बंद करें", "remind me later", "ask me later",
-            "deny", "don't allow", "decline", "got it", "i agree", "allow",
+            "deny", "don't allow", "decline", "got it", "i agree", "allow access",
             "don't show again", "कभी नहीं", "बाद में"
         )
         val CLOSE_RESOURCE_HINTS = listOf(
@@ -302,7 +302,7 @@ open class IshaAccessibilityService : AccessibilityService() {
         if (pendingAutoUninstall) {
             if (clickFirstMatch(root, UNINSTALL_HINTS)) pendingAutoUninstall = false
         }
-        if (pkg == PKG_YOUTUBE) {
+        if (pkg == PKG_YOUTUBE && root.packageName?.toString() == PKG_YOUTUBE) {
             val now = System.currentTimeMillis()
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || (now - lastYouTubeA11yProcessTime >= 1200L)) {
                 lastYouTubeA11yProcessTime = now
@@ -1846,10 +1846,12 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
             }
         }
 
-        val (dismissed, detail) = dismissInterruptingDialogsOrAds(fallbackToBack = false)
-        if (dismissed && (activeRoot?.packageName?.toString() == PKG_YOUTUBE)) {
-            Log.i(TAG, "performYoutubeSkipAd: Dismissed via reflection agent ($detail)")
-            return true
+        if (isYtActive && hasYouTubeAdDescendant(ytRoot)) {
+            val (dismissed, detail) = dismissInterruptingDialogsOrAds(fallbackToBack = false, targetRoot = ytRoot)
+            if (dismissed) {
+                Log.i(TAG, "performYoutubeSkipAd: Dismissed via reflection agent ($detail)")
+                return true
+            }
         }
 
         Log.w(TAG, "performYoutubeSkipAd: No genuine skip ad button visible in YouTube window")
@@ -1933,10 +1935,54 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         }
     }
 
+    private fun isYouTubeSearchResultsFeed(root: AccessibilityNodeInfo): Boolean {
+        val dm = resources.displayMetrics
+        var hasTopSearchChrome = false
+        var hasBottomNavTabs = false
+        var hasFullWatchControls = false
+        var visited = 0
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty() && visited++ < 140) {
+            val node = queue.removeFirst()
+            val resId = (node.viewIdResourceName ?: "").lowercase()
+            val desc = (node.contentDescription?.toString() ?: "").lowercase().trim()
+            val text = (node.text?.toString() ?: "").lowercase().trim()
+            val rect = android.graphics.Rect()
+            node.getBoundsInScreen(rect)
+
+            if ((resId.contains("search_edit_text") || resId.contains("search_query") ||
+                    resId.contains("search_bar") || desc.contains("clear query") ||
+                    desc == "voice search") && rect.top in 0..(dm.heightPixels * 0.16f).toInt()
+            ) {
+                hasTopSearchChrome = true
+            }
+            if ((resId.contains("pivot_bar") || desc == "home" || text == "home" ||
+                    desc == "shorts" || text == "shorts" || desc == "subscriptions" || text == "subscriptions") &&
+                rect.bottom >= (dm.heightPixels * 0.85f).toInt()
+            ) {
+                hasBottomNavTabs = true
+            }
+            if (resId.contains("pause_button") || resId.contains("play_pause_button") ||
+                resId.contains("skip_ad_button") || resId.contains("ad_skip_button") ||
+                resId.contains("player_collapse_button") ||
+                desc == "pause video" || desc == "collapse player" || desc == "minimize player" ||
+                desc.contains("like this video") || text == "subscribe" || desc.contains("subscribe to")
+            ) {
+                hasFullWatchControls = true
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::add)
+            }
+        }
+        return (hasTopSearchChrome || hasBottomNavTabs) && !hasFullWatchControls
+    }
+
     fun isYouTubePlaybackActive(root: AccessibilityNodeInfo?): Boolean {
         if (root == null) return false
         val pkg = root.packageName?.toString() ?: ""
         if (pkg.isNotBlank() && !pkg.contains("youtube")) return false
+        if (isYouTubeSearchResultsFeed(root)) return false
         return checkYouTubePlaybackRecursive(root)
     }
 
@@ -4355,11 +4401,19 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
      * Scans active screen hierarchy for interrupting popups, ads, rating banners,
      * or consent sheets and autonomously dismisses them.
      */
-    fun dismissInterruptingDialogsOrAds(fallbackToBack: Boolean = true): Pair<Boolean, String> {
-        val root = rootInActiveWindow ?: return if (fallbackToBack) {
+    fun dismissInterruptingDialogsOrAds(
+        fallbackToBack: Boolean = true,
+        targetRoot: AccessibilityNodeInfo? = null
+    ): Pair<Boolean, String> {
+        val root = targetRoot ?: rootInActiveWindow ?: return if (fallbackToBack) {
             val backed = performGlobalAction(GLOBAL_ACTION_BACK)
             Pair(backed, if (backed) "Screen window root absent, sent system BACK key" else "Failed to access screen window")
         } else Pair(false, "No active screen window")
+
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == applicationContext.packageName || pkg == "com.isha.assistant" || pkg == "com.aura.assistant") {
+            return Pair(false, "Skipped self-window dismissal ($pkg)")
+        }
 
         // 1. Direct node match on text, contentDescription, or resource-id
         val targetNode = findInterruptingNode(root)
@@ -4382,22 +4436,25 @@ Reply kar naturally jaise Isha WhatsApp pe karti hai. Sirf message text output k
         return Pair(false, "No interrupting popup or dismiss target detected on screen")
     }
 
+    private fun isShortDialogHintMatch(rawLabel: String): Boolean {
+        if (rawLabel.isEmpty() || rawLabel.length > 45) return false
+        if (rawLabel == "x" || rawLabel == "×" || rawLabel == "✕" || rawLabel == "✖") return true
+        return INTERRUPTING_DIALOG_HINTS.any { hint ->
+            rawLabel == hint || Regex("""\b${Regex.escape(hint)}\b""").containsMatchIn(rawLabel)
+        }
+    }
+
     private fun findInterruptingNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
         val text = (node.text?.toString() ?: "").lowercase().trim()
         val desc = (node.contentDescription?.toString() ?: "").lowercase().trim()
         val resId = (node.viewIdResourceName?.toString() ?: "").lowercase().trim()
 
-        if (text.isNotEmpty()) {
-            if (text == "x" || text == "×" || text == "✕" || text == "✖") return node
-            if (INTERRUPTING_DIALOG_HINTS.any { text == it || text.contains(it) }) return node
+        if (isShortDialogHintMatch(text) || isShortDialogHintMatch(desc)) {
+            return node
         }
-        if (desc.isNotEmpty()) {
-            if (desc == "x" || desc == "×" || desc == "✕" || desc == "✖") return node
-            if (INTERRUPTING_DIALOG_HINTS.any { desc == it || desc.contains(it) }) return node
-        }
-        if (resId.isNotEmpty()) {
-            if (CLOSE_RESOURCE_HINTS.any { resId.contains(it) }) return node
+        if (resId.isNotEmpty() && CLOSE_RESOURCE_HINTS.any { resId.contains(it) }) {
+            return node
         }
 
         for (i in 0 until node.childCount) {

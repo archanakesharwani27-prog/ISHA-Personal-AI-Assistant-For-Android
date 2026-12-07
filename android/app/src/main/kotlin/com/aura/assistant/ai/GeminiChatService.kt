@@ -265,7 +265,15 @@ class GeminiChatService(private val context: Context) {
         val hasPendingToolTurn = history.takeLast(4).any {
             it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
         }
-        val routingPrompt = cleanPromptForToolRouting(promptToSend)
+        val routingBasePrompt = cleanPromptForToolRouting(promptToSend)
+        val repairedSpeech = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(routingBasePrompt, recentUserPrompts)
+        val routingPrompt = if (repairedSpeech.isNotBlank()) repairedSpeech else routingBasePrompt
+        val llmPrompt = if (repairedSpeech.isNotBlank() && !repairedSpeech.equals(routingBasePrompt, ignoreCase = false)) {
+            val suffix = promptToSend.removePrefix(routingBasePrompt)
+            "$repairedSpeech$suffix\n[ASR Auto-Corrected Note: Original noisy transcript was '${routingBasePrompt.take(120)}'. Infer intended words naturally if still slightly imperfect.]"
+        } else {
+            promptToSend
+        }
         val routedToolNames = IshaToolRouter.resolveToolNamesForPrompt(
             prompt = routingPrompt,
             hasImage = effectiveImageBytes != null,
@@ -299,7 +307,7 @@ class GeminiChatService(private val context: Context) {
                 val completedText = openRouterClient.streamChatWithTools(
                     systemPrompt = sysPrompt,
                     history = history,
-                    prompt = promptToSend,
+                    prompt = llmPrompt,
                     tools = openAiTools,
                     callback = callback,
                     onExecuteTool = { toolName, toolArgs ->
@@ -318,7 +326,7 @@ class GeminiChatService(private val context: Context) {
         val apiKey = Secrets.getActiveGeminiKey(context)
         val requestBodyJson = buildRequestBody(
             history = history,
-            newPrompt = promptToSend,
+            newPrompt = llmPrompt,
             imageBytes = effectiveImageBytes,
             preResolvedToolNames = routedToolNames,
             preRoutedDeclarations = toolsForTurn

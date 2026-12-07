@@ -6676,7 +6676,22 @@ object IshaToolRegistry {
                 val targetUri = if (isDirectUrl) {
                     Uri.parse(trimmedQuery)
                 } else {
-                    Uri.parse("https://www.youtube.com/results?search_query=" + URLEncoder.encode(trimmedQuery, "UTF-8"))
+                    val wantsLatestSort = Regex(
+                        """\b(latest|newest|new video|today|taaza|abhi ka|nava|naya)\b""",
+                        RegexOption.IGNORE_CASE
+                    ).containsMatchIn(trimmedQuery)
+                    val cleanYtQuery = if (wantsLatestSort) {
+                        val stripped = trimmedQuery
+                            .replace(Regex("""(?i)\b(?:ka|ki|ke)\s+(?:latest|newest|new)\s+videos?(?:\s+today)?\b"""), " ")
+                            .replace(Regex("""(?i)\b(?:latest|newest)\s+videos?(?:\s+today)?\b"""), " ")
+                            .replace(Regex("""(?i)\b(?:today|taaza|abhi ka)\b"""), " ")
+                            .replace(Regex("""(?i)\b(?:ka|ki|ke)\s*$"""), " ")
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                        if (stripped.length >= 2) stripped else trimmedQuery
+                    } else trimmedQuery
+                    val sortSuffix = if (wantsLatestSort) "&sp=CAI%3D" else ""
+                    Uri.parse("https://www.youtube.com/results?search_query=" + URLEncoder.encode(cleanYtQuery, "UTF-8") + sortSuffix)
                 }
                 val intent = Intent(Intent.ACTION_VIEW, targetUri).apply {
                     setPackage(packageName)
@@ -6698,7 +6713,7 @@ object IshaToolRegistry {
                     if (a11y != null) {
                         val startTime = System.currentTimeMillis()
                         // Non-blocking suspend poll (up to 3500ms) for accessibility playback confirmation
-                        while (System.currentTimeMillis() - startTime < 3500L) {
+                        while (System.currentTimeMillis() - startTime < 5200L) {
                             if (a11y.youTubePlaybackVerified) {
                                 Log.i(TAG, "playMediaInApp: YouTube playback verified active after ${System.currentTimeMillis() - startTime}ms")
                                 break

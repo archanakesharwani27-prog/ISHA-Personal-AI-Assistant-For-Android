@@ -936,4 +936,57 @@ class PersonalAssistantCapabilitiesTest {
         assertTrue(btVerified.verified)
         assertEquals("role_manager_or_settings_readback", btVerified.method)
     }
+
+    @Test
+    fun speechCorrectorRepairsNoisyMultiScriptAndBrokenCommandsSafely() {
+        // 1. Live Voice failure reproductions (Telugu script + split Devanagari + contextual phonetic repair)
+        val teluguFixed = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript("కరో ప్లే కే")
+        assertTrue("Expected Telugu ASR glitch to repair to karo play, got '$teluguFixed'", teluguFixed.contains("karo play", ignoreCase = true))
+
+        val crazySplitFixed = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(
+            "You Tube पे क्रे जी एक्स ेल जी का लेटेस्ट वीडियो प्ले करके"
+        )
+        assertTrue(crazySplitFixed.contains("YouTube"))
+        assertTrue(crazySplitFixed.contains("Crazy XYZ"))
+
+        val crazyContextFixed = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(
+            "क्वेश्चन एक्स वाई जेड का",
+            recentTopics = listOf("Open YouTube.")
+        )
+        assertTrue(crazyContextFixed.contains("Crazy XYZ"))
+
+        // 2. N-best offline speech candidate selection
+        val best = com.aura.assistant.brain.IshaSpeechCorrector.selectBestRecognitionCandidate(
+            listOf("కరో ప్లే కే", "watsap pe message bhejo")
+        )
+        assertTrue(best.contains("WhatsApp"))
+
+        // 3. Tool router handles Devanagari & misspelled commands cleanly
+        val devanagariYtTools = IshaToolRouter.resolveToolNamesForPrompt("लेटेस्ट वीडियो प्ले करके देखो")
+        assertTrue("play_youtube" in devanagariYtTools)
+
+        val devanagariRunTools = IshaToolRouter.resolveToolNamesForPrompt("यूट्यूब पे वीडियो चलाओ")
+        assertTrue("play_youtube" in devanagariRunTools)
+
+        val misspelledBtTools = IshaToolRouter.resolveToolNamesForPrompt("blutoth on kr")
+        assertTrue("toggle_bluetooth" in misspelledBtTools)
+
+        val followUpRetryTools = IshaToolRouter.resolveToolNamesForPrompt(
+            prompt = "करो प्ले के",
+            hasPendingToolTurn = true,
+            recentTools = listOf("play_youtube"),
+            recentUserPrompts = listOf("YouTube pe Crazy XYZ ka latest video play karo")
+        )
+        assertTrue("play_youtube" in followUpRetryTools)
+
+        // 4. LocalCommandPlanner repairs misspelled/Devanagari commands while rejecting cut-off fragments like "Open your"
+        assertNull(LocalCommandPlanner.parse("Open your"))
+        val btPlan = LocalCommandPlanner.parse("blutoth on karo")
+        assertNotNull(btPlan)
+        assertEquals("toggle_bluetooth", btPlan!!.first().name)
+        val torchDevanagariPlan = LocalCommandPlanner.parse("टॉर्च चालू करो")
+        assertNotNull(torchDevanagariPlan)
+        assertEquals("toggle_flashlight", torchDevanagariPlan!!.first().name)
+        assertEquals(true, torchDevanagariPlan.first().arguments.get("enable")?.asBoolean)
+    }
 }

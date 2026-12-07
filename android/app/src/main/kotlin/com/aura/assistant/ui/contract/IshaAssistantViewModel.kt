@@ -999,6 +999,9 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 rec.cancel()
                 rec.destroy()
             } catch (_: Exception) {}
+            if (voiceState.value == AuraLiveState.IDLE || voiceState.value == AuraLiveState.ERROR) {
+                com.aura.assistant.audio.IshaBluetoothAudioRouter.releaseVoiceRoute(getApplication())
+            }
         }
     }
 
@@ -1016,10 +1019,17 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.Main) {
             try {
                 offlineRecognizer?.destroy()
+                val hasBtRoute = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val routed = com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(app)
+                    if (routed) {
+                        com.aura.assistant.audio.IshaBluetoothAudioRouter.awaitVoiceRouteReady(app, 400L)
+                    }
+                    routed
+                }
                 val rec = SpeechRecognizer.createSpeechRecognizer(app)
                 offlineRecognizer = rec
                 _offlineVoiceState.value = AuraLiveState.LISTENING
-                _offlineVoiceTranscript.value = "Offline Mode • Boliye Boss..."
+                _offlineVoiceTranscript.value = if (hasBtRoute) "Offline BT Mode • Boliye Boss..." else "Offline Mode • Boliye Boss..."
                 _offlineVoiceAmplitude.value = 0.2f
 
                 rec.setRecognitionListener(object : RecognitionListener {
@@ -1040,8 +1050,12 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                         _offlineVoiceTranscript.value = "Offline voice samajh nahi aaya — tap karke dubara bolein."
                     }
                     override fun onResults(results: Bundle?) {
-                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull()?.trim().orEmpty()
+                        val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val recentTopics = _chatMessages.value.takeLast(4).map { it.text }
+                        val spoken = com.aura.assistant.brain.IshaSpeechCorrector.selectBestRecognitionCandidate(
+                            candidates,
+                            recentTopics
+                        )
                         stopOfflineRecognizer()
                         stopVoiceMode()
                         if (spoken.isNotBlank()) {
@@ -1067,7 +1081,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 }
                 rec.startListening(intent)
             } catch (e: Exception) {

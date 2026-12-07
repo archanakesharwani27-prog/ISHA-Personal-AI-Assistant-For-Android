@@ -74,6 +74,7 @@ object IshaBluetoothAudioRouter {
     private var voiceFocusRequest: AudioFocusRequest? = null
     private var deviceCallback: AudioDeviceCallback? = null
     private var btReceiverRegistered = false
+    @Volatile private var scoAudioState = AudioManager.SCO_AUDIO_STATE_DISCONNECTED
     private val mainHandler = Handler(Looper.getMainLooper())
 
     internal fun pickBestCommunicationType(availableTypes: Collection<Int>): Int? {
@@ -348,6 +349,37 @@ object IshaBluetoothAudioRouter {
     }
 
     /**
+     * Waits briefly for Bluetooth HFP SCO / LE Audio communication routing to settle before
+     * opening AudioRecord so opening syllables are never clipped or captured via the wrong mic.
+     */
+    suspend fun awaitVoiceRouteReady(context: Context, maxWaitMs: Long = 550L): Boolean {
+        val appCtx = context.applicationContext
+        if (!shouldUseCommunicationPlayback()) return false
+        val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val inReady = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val commType = runCatching { am.communicationDevice?.type }.getOrNull()
+                commType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    commType == 26 ||
+                    commType == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    commType == 22 ||
+                    scoAudioState == AudioManager.SCO_AUDIO_STATE_CONNECTED
+            } else {
+                @Suppress("DEPRECATION")
+                am.isBluetoothScoOn || scoAudioState == AudioManager.SCO_AUDIO_STATE_CONNECTED
+            }
+            refreshStatus(appCtx)
+            if (inReady && preferredInDevice != null) {
+                return true
+            }
+            kotlinx.coroutines.delay(50L)
+        }
+        refreshStatus(appCtx)
+        return preferredInDevice != null
+    }
+
+    /**
      * Releases communication routing & Bluetooth SCO so stereo media apps regain crisp A2DP playback.
      */
     fun releaseVoiceRoute(context: Context) {
@@ -498,7 +530,16 @@ object IshaBluetoothAudioRouter {
             }
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
-                    refreshStatus(appCtx)
+                    if (intent?.action == AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) {
+                        val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
+                        scoAudioState = state
+                        refreshStatus(appCtx)
+                        if (state == AudioManager.SCO_AUDIO_STATE_CONNECTED && routeActive && !speakerOverride) {
+                            onRouteChangedCallback?.invoke(true)
+                        }
+                    } else {
+                        refreshStatus(appCtx)
+                    }
                 }
             }
             runCatching {

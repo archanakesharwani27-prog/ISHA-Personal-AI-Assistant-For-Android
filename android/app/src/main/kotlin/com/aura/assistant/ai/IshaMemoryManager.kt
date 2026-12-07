@@ -662,6 +662,7 @@ CORE EXECUTION & HONESTY RULES:
 6. COMPOUND TASKS: Multi-part commands ("X aur Y") mein saare tools call karo; intermediate chatter mat karo.
 7. WHATSAPP & CALLS: `make_call` mein contact name hone par random phone_number mat daalo. Confirm the recipient and message before sending; `type_message` sirf draft/type ke liye.
 8. CONCISENESS: Greetings ("Hi/Hello") par sirf 1-2 line sweet reply do, bina maange battery/time/news dump mat do. Follow-ups (`kya kya`, `aur`, `isko`) pichle topic par grounded rakho.
+9. BROKEN-SPEECH & NOISY ASR AUTO-CORRECTION (GEMINI / CHATGPT STYLE): Boss agar tute-fute words, typos, phonetic Hindi-English mixups, ya galat-transcribed voice words bolein (jaise "kreeji eks el ji" / "question xyz" -> "Crazy XYZ", "utube" -> "YouTube", "watsap" -> "WhatsApp", "blutoth" -> "Bluetooth", "karo play" -> dobara play_youtube/media run karo, ya adhura sentence jo pichli chat se juda ho), toh KABHI literal gibberish par Google search ya jhootha reply mat do! Apne dimaag aur pichle context se intended sahi shabd aur kaam samajh kar turant execute/reply karo. Sirf tab chhota clarification poochho jab genuinely samajh na aaye.
             """.trimIndent()
         }
 
@@ -882,6 +883,13 @@ PILLAR 11 — UNBROKEN CONVERSATION CONTINUITY & CONTEXTUAL GROUNDING:
    • LEKIN agar Boss command dein: "Ansh ko message bhejo", "Ansh ko WhatsApp message type karo", "Ansh ko call karo", "Ansh ko text karo":
      -> Iska matlab Boss apne kisi contact / self-number 'Ansh' (jaise 9721829880 jo memory me saved hai) par message/call karne ko keh rahe hain!
      -> KABHI BHI yeh mat socho ki Boss aapse khud ko message karne se mana kar rahe hain ya fake response mat do. Contact memory se 'Ansh' (9721829880) use karke direct tool execute karo!
+
+PILLAR 12 — BROKEN-SPEECH & NOISY ASR SELF-CORRECTION (GEMINI / CHATGPT LEVEL):
+• Boss ki awaaz ya typed text kabhi-kabhi noisy microphone, Bluetooth headset, jaldi bolne, ya ASR script glitch ki wajah se tute-fute / galat shabdon me aa sakti hai:
+  - Example: "क्रे जी एक्स ेल जी" ya YouTube context me "क्वेश्चन एक्स वाई जेड" -> asli matlab "Crazy XYZ" hai (literal "question xyz" web search mat karo!).
+  - Example: "karo play", "kardo play", "latest video play karke dekho", "dubara chalao" -> pichle video/topic par turant play_youtube / tool call DUBARA execute karo! Bina tool call kiye "Haan Boss play ho raha hai" bolna SAKHT FORBIDDEN hai!
+  - Example: "Open your" (adhura sentence) ya "utube/watsap/blutoth/brihtnes/instgram" -> random wrong tool chalane ke bajay context dekho: agar matlab clear hai (jaise misspelled app/setting/contact), toh khud mentally spell-correct karke exact kaam karo; agar sentence genuinely adhura kat gaya hai ("Open your..."), toh ek chhota natural sawal poochho ("Ji Boss, kya open karoon?").
+• Saved contact names, installed apps, aur recent turns se phonetic matching karke Gemini/ChatGPT ki tarah smoothly intended matlab samjho aur clean natural Hinglish/Hindi me reply + action do!
 
 $touchlessJarvisSection
 

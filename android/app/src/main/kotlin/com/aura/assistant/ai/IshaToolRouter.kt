@@ -337,7 +337,7 @@ object IshaToolRouter {
     )
 
     private val FOLLOW_UP_PATTERN = Pattern.compile(
-        "\\b(kya kya|kya bacha|aur kya|aur batao|aur dikhao|sab dikhao|list dikhao|kaun kaun|kaunsa|kaun sa|isse|isse bhi|isko|unko|inhe|inko|use|ise|iska|uska|unka|unse|wahi|wohi|phir|fir|delete karo|hatao|band karo|cancel karo|remove karo|clear karo|check karo|dekh kar|konsa|kon sa|kisko|kise)\\b",
+        "\\b(kya kya|kya bacha|aur kya|aur batao|aur dikhao|sab dikhao|list dikhao|kaun kaun|kaunsa|kaun sa|isse|isse bhi|isko|unko|inhe|inko|use|ise|iska|uska|unka|unse|wahi|wohi|phir|fir|delete karo|hatao|band karo|cancel karo|remove karo|clear karo|check karo|dekh kar|konsa|kon sa|kisko|kise|karo play|play karo|dobara|dubara|phir se|fir se|ek baar aur|replay|try again)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -353,12 +353,15 @@ object IshaToolRouter {
         recentUserPrompts: List<String> = emptyList(),
         context: android.content.Context? = null
     ): Set<String> {
-        val clean = prompt
+        val rawClean = prompt
             .substringBefore("\n\n[Decisions from this chat]")
             .substringBefore("\n\n[Active Screen Context]")
             .substringBefore("\n\n[Relevant Past Conversation Context]")
             .trim()
-        if (clean.isEmpty()) return emptySet()
+        if (rawClean.isEmpty()) return emptySet()
+        val repairedPrompt = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(rawClean, recentUserPrompts)
+        val clean = com.aura.assistant.brain.IshaSpeechCorrector.normalizeForRouting(repairedPrompt)
+            .ifBlank { rawClean }
 
         // 1. Direct Multimodal Screen / Camera Perception:
         if (hasImage && !SCREEN_INTERACTIVE_PATTERN.matcher(clean).find() && !COMMS_PATTERN.matcher(clean).find()) {
@@ -457,7 +460,8 @@ object IshaToolRouter {
 
             if (selectedNames.isEmpty()) {
                 for (prevPrompt in recentUserPrompts.reversed()) {
-                    val prevClean = prevPrompt.trim()
+                    val prevClean = com.aura.assistant.brain.IshaSpeechCorrector.normalizeForRouting(prevPrompt.trim())
+                        .ifBlank { prevPrompt.trim() }
                     if (TIME_PATTERN.matcher(prevClean).find()) selectedNames.addAll(TIME_PRODUCTIVITY_TOOLS)
                     if (HARDWARE_PATTERN.matcher(prevClean).find()) selectedNames.addAll(HARDWARE_TOOLS)
                     if (COMMS_PATTERN.matcher(prevClean).find()) selectedNames.addAll(COMMS_TOOLS)

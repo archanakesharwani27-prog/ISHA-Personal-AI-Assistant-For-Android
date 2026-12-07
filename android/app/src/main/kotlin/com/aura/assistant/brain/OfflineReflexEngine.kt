@@ -40,7 +40,7 @@ object OfflineReflexEngine {
      * If [execute] is false, simulates success without invoking hardware actions (useful for test suites & training batches).
      */
     suspend fun tryExecute(context: Context, prompt: String, execute: Boolean = true): OfflineReflexResult? {
-        val clean = prompt.lowercase().trim()
+        val clean = IshaSpeechCorrector.normalizeForRouting(prompt).lowercase().trim()
         val memoryPrompt = prompt.trim()
         saveFact.matchEntire(memoryPrompt)?.let { match ->
             val (key, value) = match.destructured
@@ -681,7 +681,7 @@ object OfflineReflexEngine {
                 else -> "YouTube"
             }
             val songQuery = clean
-                .replace(Regex("(melodify|spotify|gaana|jiosaavn|wynk|youtube|music|app|pe|par|me|mein|song|gaana|chalao|play|karo|do|baja|laga|shuru)"), " ")
+                .replace(Regex("""\b(melodify|spotify|gaana|jiosaavn|wynk|youtube|music|app|pe|par|me|mein|song|gaana|chalao|play|karo|karke|dekho|do|baja|laga|shuru|please)\b"""), " ")
                 .trim()
                 .replace(Regex("\\s+"), " ")
 

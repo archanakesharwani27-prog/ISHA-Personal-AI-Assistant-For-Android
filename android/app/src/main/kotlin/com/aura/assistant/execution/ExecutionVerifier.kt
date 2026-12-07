@@ -836,8 +836,8 @@ object ExecutionVerifier {
         val isPlaybackActive = a11y?.isYouTubePlaybackActive(a11y.rootInActiveWindow) == true
         val isAutoplayPending = a11y?.pendingYouTubeAutoPlay == true
 
-        // 1. Audio active AND YouTube in foreground -> Physical playback confirmed
-        if (isMusicActive && isYtInForeground) {
+        // 1. Audio active AND YouTube in foreground AND autoplay finished -> Physical playback confirmed
+        if (isMusicActive && isYtInForeground && !isAutoplayPending) {
             return VerificationEvidence(
                 verified = true,
                 observedState = "YouTube video is actively playing with live audio output",

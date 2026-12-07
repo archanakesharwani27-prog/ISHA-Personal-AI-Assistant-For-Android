@@ -340,6 +340,8 @@ class GeminiLiveClient(private val context: Context) {
 
     // ── Native AudioTrack for Instant 24kHz PCM Playback ──────────────────────
     private var audioTrack: AudioTrack? = null
+    @Volatile private var currentAudioTrackUsage: Int = -1
+    @Volatile private var activeAudioRecord: AudioRecord? = null
     private val audioBufferSize = AudioTrack.getMinBufferSize(
         24000,
         AudioFormat.CHANNEL_OUT_MONO,
@@ -381,12 +383,21 @@ class GeminiLiveClient(private val context: Context) {
 
     private fun initAudioTrack() {
         try {
-            audioTrack?.release()
             val usage = if (com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()) {
                 AudioAttributes.USAGE_VOICE_COMMUNICATION
             } else {
                 AudioAttributes.USAGE_MEDIA
             }
+            val existing = audioTrack
+            if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED && currentAudioTrackUsage == usage) {
+                com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredOutput(existing)
+                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    existing.play()
+                }
+                return
+            }
+            existing?.release()
+            currentAudioTrackUsage = usage
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -542,6 +553,7 @@ class GeminiLiveClient(private val context: Context) {
         val btRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(context)
         com.aura.assistant.audio.IshaBluetoothAudioRouter.setOnRouteChangedListener {
             initAudioTrack()
+            com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredInput(activeAudioRecord)
         }
         if (btRouteActive) {
             initAudioTrack()
@@ -658,7 +670,7 @@ class GeminiLiveClient(private val context: Context) {
                 }
                 add("tools", toolsArray)
 
-                // Explicitly enable input and output audio transcriptions with active language hints.
+                // Explicitly enable input and output audio transcriptions with Indian Hindi/Hinglish/English language hints.
                 val inputTxConfig = JsonObject().apply {
                     val langCodes = JsonArray()
                     when (activeLanguage) {
@@ -667,11 +679,28 @@ class GeminiLiveClient(private val context: Context) {
                             langCodes.add("en-IN")
                             langCodes.add("en-US")
                         }
+                        else -> {
+                            // Hinglish default: restrict detection to Hindi + Indian English so stray Indic/East-Asian scripts don't appear
+                            langCodes.add("hi-IN")
+                            langCodes.add("en-IN")
+                        }
                     }
                     add("languageCodes", langCodes)
                 }
                 add("inputAudioTranscription", inputTxConfig)
                 add("outputAudioTranscription", JsonObject())
+
+                // Server-side VAD configuration tuned for natural speech pauses & crisp word onsets
+                val realtimeInputConfig = JsonObject().apply {
+                    val autoVad = JsonObject().apply {
+                        addProperty("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        addProperty("endOfSpeechSensitivity", "END_SENSITIVITY_LOW")
+                        addProperty("prefixPaddingMs", 300)
+                        addProperty("silenceDurationMs", 650)
+                    }
+                    add("automaticActivityDetection", autoVad)
+                }
+                add("realtimeInputConfig", realtimeInputConfig)
 
                 // Sliding-window context compression prevents 15-minute / token-limit termination
                 val compressionConfig = JsonObject().apply {
@@ -727,7 +756,12 @@ class GeminiLiveClient(private val context: Context) {
             val bufferSize = maxOf(minBuf * 4, 16384)
             Log.i(TAG, "AudioRecord params: sampleRate=$sampleRate minBuf=$minBuf actualBuf=$bufferSize")
 
-            val btCommRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()
+            var btCommRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()
+            if (btCommRouteActive) {
+                com.aura.assistant.audio.IshaBluetoothAudioRouter.awaitVoiceRouteReady(context, 550L)
+                btCommRouteActive = com.aura.assistant.audio.IshaBluetoothAudioRouter.shouldUseCommunicationPlayback()
+                com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredOutput(audioTrack)
+            }
             val audioSources = if (btCommRouteActive) {
                 listOf(
                     MediaRecorder.AudioSource.VOICE_COMMUNICATION, // Required for Bluetooth HFP SCO / LE Audio mic routing
@@ -753,6 +787,7 @@ class GeminiLiveClient(private val context: Context) {
                         if (r.state == AudioRecord.STATE_INITIALIZED) {
                             com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredInput(r)
                             record = r
+                            activeAudioRecord = r
                             Log.i(TAG, "AudioRecord initialized (attempt $attempt, source=$source, btRoute=$btCommRouteActive, sessionId=${r.audioSessionId})")
                             break
                         } else {
@@ -780,16 +815,19 @@ class GeminiLiveClient(private val context: Context) {
             isMicRecordingActive = true
 
             try {
-                // Hardware AcousticEchoCanceler & AutomaticGainControl
-                try {
-                    if (AcousticEchoCanceler.isAvailable()) {
-                        AcousticEchoCanceler.create(record.audioSessionId)?.apply {
-                            enabled = true
-                            Log.i(TAG, "Hardware AcousticEchoCanceler enabled")
+                // Hardware AcousticEchoCanceler, AutomaticGainControl, and NoiseSuppressor.
+                // Over Bluetooth HFP ANC/ENC headsets, avoid stacking redundant AEC+NS on top of the headset DSP.
+                if (!btCommRouteActive) {
+                    try {
+                        if (AcousticEchoCanceler.isAvailable()) {
+                            AcousticEchoCanceler.create(record.audioSessionId)?.apply {
+                                enabled = true
+                                Log.i(TAG, "Hardware AcousticEchoCanceler enabled")
+                            }
                         }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "AcousticEchoCanceler attach skipped: ${e.message}")
                     }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "AcousticEchoCanceler attach skipped: ${e.message}")
                 }
                 try {
                     if (AutomaticGainControl.isAvailable()) {
@@ -801,15 +839,17 @@ class GeminiLiveClient(private val context: Context) {
                 } catch (e: Throwable) {
                     Log.w(TAG, "AutomaticGainControl attach skipped: ${e.message}")
                 }
-                try {
-                    if (NoiseSuppressor.isAvailable()) {
-                        NoiseSuppressor.create(record.audioSessionId)?.apply {
-                            enabled = true
-                            Log.i(TAG, "Hardware NoiseSuppressor enabled on session ${record.audioSessionId}")
+                if (!btCommRouteActive) {
+                    try {
+                        if (NoiseSuppressor.isAvailable()) {
+                            NoiseSuppressor.create(record.audioSessionId)?.apply {
+                                enabled = true
+                                Log.i(TAG, "Hardware NoiseSuppressor enabled on session ${record.audioSessionId}")
+                            }
                         }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "NoiseSuppressor attach skipped: ${e.message}")
                     }
-                } catch (e: Throwable) {
-                    Log.w(TAG, "NoiseSuppressor attach skipped: ${e.message}")
                 }
 
                 record.startRecording()
@@ -835,6 +875,20 @@ class GeminiLiveClient(private val context: Context) {
                         if (isMuted) {
                             _amplitudeFlow.value = 0.0f
                             continue
+                        }
+
+                        // Normalize lower-gain Bluetooth HFP SCO mic frames up toward handheld mic energy
+                        if (btCommRouteActive) {
+                            var peakAbs = 0
+                            for (i in 0 until readShorts) {
+                                val a = kotlin.math.abs(shortBuf[i].toInt())
+                                if (a > peakAbs) peakAbs = a
+                            }
+                            if (peakAbs in 1..14000) {
+                                for (i in 0 until readShorts) {
+                                    shortBuf[i] = (shortBuf[i] * 1.6f).toInt().coerceIn(-32768, 32767).toShort()
+                                }
+                            }
                         }
 
                         // Compute local energy (RMS)
@@ -1021,6 +1075,9 @@ class GeminiLiveClient(private val context: Context) {
                 Log.e(TAG, "Error in mic recording loop", e)
             } finally {
                 isMicRecordingActive = false
+                if (activeAudioRecord == record) {
+                    activeAudioRecord = null
+                }
                 try { record.stop(); record.release() } catch (_: Exception) {}
                 Log.i(TAG, "Microphone recording stopped and released")
             }
@@ -1308,7 +1365,11 @@ class GeminiLiveClient(private val context: Context) {
                 if (serverContent.has("inputTranscription")) {
                     isBargeInActive = false
                     val inTx = serverContent.getAsJsonObject("inputTranscription")
-                    val tx = inTx.get("text")?.asString ?: ""
+                    val rawTx = inTx.get("text")?.asString ?: ""
+                    val tx = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(
+                        rawTx,
+                        turnBuffer.recentTurns().map { it.userText }
+                    )
                     if (tx.isNotBlank()) {
                         hasUserSpokenInSession = true
                         refreshActivityTimestamp()
@@ -1376,7 +1437,11 @@ class GeminiLiveClient(private val context: Context) {
                 if (serverContent.has("turnComplete") &&
                     serverContent.get("turnComplete").asBoolean) {
                     flushPendingAssistantText()
-                    val userTurn = currentUserTurnAccumulator.toString().trim()
+                    val recentTexts = turnBuffer.recentTurns().map { it.userText }
+                    val userTurn = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(
+                        currentUserTurnAccumulator.toString().trim(),
+                        recentTexts
+                    )
                     val assistantTurn = listOfNotNull(
                         currentAssistantTurnAccumulator.toString().trim().takeIf { it.isNotBlank() },
                         voiceActionSummary
@@ -1436,7 +1501,11 @@ class GeminiLiveClient(private val context: Context) {
                     )
                 }
 
-                val spokenRequest = currentUserTurnAccumulator.toString().trim()
+                val rawSpokenRequest = currentUserTurnAccumulator.toString().trim()
+                val spokenRequest = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(
+                    rawSpokenRequest,
+                    turnBuffer.recentTurns().map { it.userText }
+                )
                 val requestTurnId = voiceTurnId.get()
                 scope.launch {
                     val calls = (0 until fnCalls.size()).map { j ->
