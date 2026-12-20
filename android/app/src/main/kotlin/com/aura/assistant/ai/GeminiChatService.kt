@@ -67,6 +67,24 @@ class GeminiChatService(private val context: Context) {
 
     @Volatile private var cachedSystemInstruction: JsonObject? = null
     @Volatile private var cachedAllowedToolsKey: Set<String>? = null
+    private val transientModelCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun getPrioritizedModels(baseList: List<String> = CANDIDATE_MODELS): List<String> {
+        val now = System.currentTimeMillis()
+        val healthy = mutableListOf<String>()
+        val cooled = mutableListOf<String>()
+        for (m in baseList) {
+            val until = transientModelCooldownUntilMs[m] ?: 0L
+            if (now >= until) healthy.add(m) else cooled.add(m)
+        }
+        return healthy + cooled
+    }
+
+    private fun markTransientModelCooldown(model: String, httpCode: Int) {
+        if (httpCode == 503 || httpCode == 429) {
+            transientModelCooldownUntilMs[model] = System.currentTimeMillis() + 45_000L
+        }
+    }
     @Volatile private var lastSystemInstructionTime: Long = 0L
     @Volatile private var lastPromptText: String? = null
     @Volatile private var lastPromptTime: Long = 0L
@@ -218,22 +236,41 @@ class GeminiChatService(private val context: Context) {
             it.role == MessageRole.TOOL || !it.toolName.isNullOrBlank()
         }
         val routingBasePrompt = cleanPromptForToolRouting(promptToSend)
-        val repairedSpeech = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(routingBasePrompt, recentUserPrompts)
-        val routingPrompt = if (repairedSpeech.isNotBlank()) repairedSpeech else routingBasePrompt
-        val llmPrompt = if (repairedSpeech.isNotBlank() && !repairedSpeech.equals(routingBasePrompt, ignoreCase = false)) {
-            val suffix = promptToSend.removePrefix(routingBasePrompt)
-            "$repairedSpeech$suffix\n[ASR Auto-Corrected Note: Original noisy transcript was '${routingBasePrompt.take(120)}'. Infer intended words naturally if still slightly imperfect.]"
-        } else {
-            promptToSend
+        val mentionParse = com.aura.assistant.brain.IshaUnifiedCommandHub.parsePromptMentions(context, routingBasePrompt)
+        val mentionClearedBase = mentionParse.cleanedPrompt.ifBlank { routingBasePrompt }
+        val repairedSpeech = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(mentionClearedBase, recentUserPrompts)
+        val routingPrompt = if (repairedSpeech.isNotBlank()) repairedSpeech else mentionClearedBase
+        val effortMode = try {
+            com.aura.assistant.ui.components.IshaSettingsManager.getEffortMode(context)
+        } catch (_: Throwable) {
+            com.aura.assistant.brain.EffortMode.BALANCED
         }
-        val preRoutedTools = IshaToolRouter.resolveToolNamesForPrompt(
+        val activeDirectivesBlock = buildString {
+            append(effortMode.promptDirective)
+            for (d in mentionParse.skillDirectives) {
+                append("\n").append(d)
+            }
+            if (mentionParse.matchedTriggers.isNotEmpty()) {
+                append("\nUSER EXPLICITLY INVOKED @MENTIONS: ${mentionParse.matchedTriggers.joinToString(", ") { "@$it" }}")
+            }
+        }
+        val suffixAfterBase = promptToSend.removePrefix(routingBasePrompt)
+        val baseForLlm = if (repairedSpeech.isNotBlank() && !repairedSpeech.equals(routingBasePrompt, ignoreCase = false)) {
+            "$repairedSpeech$suffixAfterBase\n[ASR Auto-Corrected Note: Original transcript was '${routingBasePrompt.take(120)}'. Infer intended words naturally.]"
+        } else {
+            "$mentionClearedBase$suffixAfterBase"
+        }
+        val llmPrompt = "$baseForLlm\n\n[$activeDirectivesBlock]"
+        val preRoutedTools = (IshaToolRouter.resolveToolNamesForPrompt(
             prompt = routingPrompt,
             hasImage = false,
             hasPendingToolTurn = hasPendingToolTurn,
             recentTools = recentToolNames,
             recentUserPrompts = recentUserPrompts,
             context = context
-        )
+        ) + mentionParse.forcedTools).let { combined ->
+            com.aura.assistant.plugins.IshaPluginManager.filterEnabledToolNames(context, combined)
+        }
 
         // ⚡ Multimodal Continuity Engine:
         // Cache active image bytes, and restore ONLY for true recent visual follow-ups (never hijack tool/complaint turns).
@@ -290,7 +327,7 @@ class GeminiChatService(private val context: Context) {
         // 1. Fast LLM (OpenRouter / Groq) handles sub-second Fast Chat & Tool Calling (<1.5s total turn).
         // 2. Google Gemini Flash is the multimodal vision engine AND resilient fallback.
         val hasFastLlmKey = Secrets.getActiveGroqKey(context).isNotBlank() || Secrets.getActiveOpenRouterKey(context).isNotBlank()
-        val routedToolNames = if (effectiveImageBytes != null) {
+        val routedToolNames = (if (effectiveImageBytes != null) {
             IshaToolRouter.resolveToolNamesForPrompt(
                 prompt = routingPrompt,
                 hasImage = true,
@@ -298,9 +335,11 @@ class GeminiChatService(private val context: Context) {
                 recentTools = recentToolNames,
                 recentUserPrompts = recentUserPrompts,
                 context = context
-            )
+            ) + mentionParse.forcedTools
         } else {
             preRoutedTools
+        }).let { combined ->
+            com.aura.assistant.plugins.IshaPluginManager.filterEnabledToolNames(context, combined)
         }
         val toolsForTurn = if (routedToolNames.isNotEmpty()) {
             IshaToolRegistry.getSpecificToolDeclarations(routedToolNames, context)
@@ -354,7 +393,7 @@ class GeminiChatService(private val context: Context) {
         val bodyStr = requestBodyJson.toString()
 
         var lastErrorMsg = "Gemini API Error"
-        for (model in CANDIDATE_MODELS) {
+        for (model in getPrioritizedModels(CANDIDATE_MODELS)) {
             val (url, extraHeaders) = IshaGatewayConfig.getChatStreamUrl(context, model, apiKey)
             val body = bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType())
 
@@ -403,6 +442,7 @@ class GeminiChatService(private val context: Context) {
                 val errCode = response?.code ?: -1
                 val errBody = try { response?.body?.string() ?: "" } catch (_: Exception) { "" }
                 Log.w(TAG, "Model $model failed with HTTP $errCode: $errBody")
+                markTransientModelCooldown(model, errCode)
                 lastErrorMsg = when (errCode) {
                     400 -> "Bad request — check request format"
                     401, 403 -> "API key invalid or quota exceeded"
@@ -682,7 +722,8 @@ class GeminiChatService(private val context: Context) {
         val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
 
         val startIndex = CANDIDATE_MODELS.indexOf(model).coerceAtLeast(0)
-        val modelsToTry = CANDIDATE_MODELS.subList(startIndex, CANDIDATE_MODELS.size) + CANDIDATE_MODELS.subList(0, startIndex)
+        val rotatedModels = CANDIDATE_MODELS.subList(startIndex, CANDIDATE_MODELS.size) + CANDIDATE_MODELS.subList(0, startIndex)
+        val modelsToTry = getPrioritizedModels(rotatedModels)
 
         for (candidateModel in modelsToTry) {
             val (url, extraHeaders) = IshaGatewayConfig.getChatStreamUrl(context, candidateModel, apiKey)
@@ -728,6 +769,7 @@ class GeminiChatService(private val context: Context) {
                 val errCode = response?.code ?: -1
                 val errBody = try { response?.body?.string() ?: "" } catch (_: Exception) { "" }
                 Log.w(TAG, "Tool response model $candidateModel failed with HTTP $errCode: $errBody")
+                markTransientModelCooldown(candidateModel, errCode)
                 if (errCode == 503 || errCode == 429) {
                     Log.w(TAG, "Tool response model $candidateModel HTTP $errCode, falling back immediately...")
                     continue
@@ -906,17 +948,25 @@ class GeminiChatService(private val context: Context) {
             Log.d(TAG, "⚡ Lean Turn: 0 tools attached for instant sub-second response")
         }
 
-        // 4. Generation Config: Fast dynamic temperature + Intelligent Thinking Budget
+        // 4. Generation Config: Fast dynamic temperature + Effort Mode Thinking Budget
+        val effortMode = try {
+            com.aura.assistant.ui.components.IshaSettingsManager.getEffortMode(context)
+        } catch (_: Throwable) {
+            com.aura.assistant.brain.EffortMode.BALANCED
+        }
         val genConfig = JsonObject().apply {
-            addProperty("temperature", getDynamicTemperature(newPrompt))
+            val dynTemp = getDynamicTemperature(newPrompt)
+            val chosenTemp = if (dynTemp <= 0.25) dynTemp else effortMode.temperature
+            addProperty("temperature", chosenTemp)
             addProperty("topP", 0.95)
-            addProperty("maxOutputTokens", 4096)
-            if (isComplexReasoningIntent(newPrompt)) {
+            addProperty("maxOutputTokens", maxOf(effortMode.maxTokens, 2048))
+            val budget = if (isComplexReasoningIntent(newPrompt)) maxOf(2048, effortMode.thinkingBudget) else effortMode.thinkingBudget
+            if (budget > 0) {
                 val thinkingConfig = JsonObject().apply {
-                    addProperty("thinkingBudget", 2048)
+                    addProperty("thinkingBudget", budget)
                 }
                 add("thinkingConfig", thinkingConfig)
-                Log.d(TAG, "🧠 Attached 2048 token Thinking Budget for complex reasoning turn")
+                Log.d(TAG, "🧠 Attached $budget token Thinking Budget (effort=${effortMode.id})")
             }
         }
         root.add("generationConfig", genConfig)

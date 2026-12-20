@@ -42,6 +42,36 @@ open class IshaAccessibilityService : AccessibilityService() {
     companion object {
         var instance: IshaAccessibilityService? = null
 
+        private val _isConnectedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val isConnectedFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _isConnectedFlow
+
+        fun matchesComponentName(enabledServices: String?, packageName: String, serviceClassName: String): Boolean {
+            if (enabledServices.isNullOrBlank()) return false
+            val full = "$packageName/$serviceClassName"
+            val shortName = if (serviceClassName.startsWith(packageName)) {
+                "$packageName/${serviceClassName.removePrefix(packageName)}"
+            } else full
+            return enabledServices.split(':').any { entry ->
+                val trimmed = entry.trim()
+                trimmed.equals(full, ignoreCase = true) ||
+                    trimmed.equals(shortName, ignoreCase = true) ||
+                    trimmed.endsWith("/$serviceClassName", ignoreCase = true)
+            }
+        }
+
+        fun isEnabledInSettings(context: Context): Boolean {
+            if (instance != null) return true
+            return try {
+                val enabled = android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                )
+                matchesComponentName(enabled, context.packageName, IshaAccessibilityService::class.java.name)
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         private const val TAG = "IshaA11y"
         private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "IshaScreenCaptureWorker").apply { priority = Thread.NORM_PRIORITY }
@@ -193,6 +223,7 @@ open class IshaAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        _isConnectedFlow.value = true
         Log.i(TAG, "AuraAccessibilityService connected")
         try {
             com.aura.assistant.sync.IshaCrossDeviceBridge.init(applicationContext)
@@ -201,8 +232,19 @@ open class IshaAccessibilityService : AccessibilityService() {
         }
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        if (instance === this) {
+            instance = null
+            _isConnectedFlow.value = false
+        }
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            _isConnectedFlow.value = false
+        }
         super.onDestroy()
     }
 

@@ -112,6 +112,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         }
     }
+
+    private val bgWorkStopReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == IshaBackgroundWorkService.ACTION_STOP_FROM_NOTIF) {
+                mainHandler.post {
+                    viewModel.stopGeneration()
+                }
+            }
+        }
+    }
     private var shakePeakCount = 0
     private var sawBaselineBetweenPeaks = false
     private var firstPeakTimestamp = 0L
@@ -139,6 +149,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
+    // ── Lifecycle Tracking ────────────────────────────────────────────────────
+    private var stoppedAtMs: Long = 0L
+
     /**
      * Directly engages Gemini Bidirectional Live Voice mode with low-latency WebSocket ("Aoede").
      */
@@ -165,6 +178,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 Log.w(TAG, "requestDismissKeyguard error: ${e.message}")
             }
             if (!viewModel.isVoiceModeActive.value) {
+                val now = System.currentTimeMillis()
+                if (now > com.aura.assistant.ai.IshaVoiceContextBridge.suppressToolResetUntilMs) {
+                    viewModel.openFreshChatOnActivation(keepVoiceActive = true)
+                }
                 Log.i(TAG, "Starting Gemini Live Voice duplex mode directly")
                 viewModel.startVoiceMode()
             }
@@ -323,8 +340,29 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        stoppedAtMs = 0L
+        Log.i(TAG, "onNewIntent action=${intent.action} cats=${intent.categories} suppressTool=${com.aura.assistant.ai.IshaVoiceContextBridge.suppressToolResetUntilMs - System.currentTimeMillis()}")
         updateLockscreenBehavior(isWakeLaunchIntent(intent))
         handleWakeIntent(intent)
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        val now = System.currentTimeMillis()
+        val awayMs = if (stoppedAtMs > 0L) now - stoppedAtMs else 0L
+        stoppedAtMs = 0L
+        val notSuppressed = now > com.aura.assistant.ai.IshaVoiceContextBridge.suppressFreshResetUntilMs &&
+            now > com.aura.assistant.ai.IshaVoiceContextBridge.suppressToolResetUntilMs
+        Log.i(TAG, "onRestart awayMs=$awayMs notSuppressed=$notSuppressed isWake=${isWakeLaunchIntent(intent)}")
+        val keepCurrentSession = intent.getBooleanExtra("keep_current_session", false) ||
+            intent.getBooleanExtra("open_dot_tab", false) ||
+            IshaBackgroundWorkService.hasUnseenBackgroundCompletion
+        if (awayMs >= 15_000L && notSuppressed && !isWakeLaunchIntent(intent) && !keepCurrentSession) {
+            viewModel.openFreshChatOnActivation(keepVoiceActive = false)
+            if (com.aura.assistant.proactive.IshaDotEngine.config.value.setAsStartScreen) {
+                viewModel.openDotTab(runCheckInIfDue = false)
+            }
+        }
     }
 
     private fun handleWakeIntent(intent: Intent?) {
@@ -354,8 +392,22 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
         val reason = intent.getStringExtra(WakeWordService.EXTRA_REASON)
+        if (intent.getBooleanExtra("open_dot_tab", false)) {
+            viewModel.openDotTab(runCheckInIfDue = false)
+            return
+        }
         if (action == "com.aura.assistant.WAKE_ACTIVATE" || action == "com.isha.assistant.WAKE_ACTIVATE" || action == WakeWordService.ACTION_WAKE || reason != null || intent.getBooleanExtra("open_voice_mode", false) || action == Intent.ACTION_ASSIST || action == "android.intent.action.VOICE_COMMAND") {
             startVoiceModeDirectly()
+        } else if (action == Intent.ACTION_MAIN &&
+            !intent.getBooleanExtra("keep_current_session", false) &&
+            !IshaBackgroundWorkService.hasUnseenBackgroundCompletion &&
+            System.currentTimeMillis() > com.aura.assistant.ai.IshaVoiceContextBridge.suppressToolResetUntilMs
+        ) {
+            val didReset = viewModel.openFreshChatOnActivation(keepVoiceActive = false)
+            if (com.aura.assistant.proactive.IshaDotEngine.config.value.setAsStartScreen) {
+                viewModel.openDotTab(runCheckInIfDue = false)
+            }
+            Log.i(TAG, "handleWakeIntent ACTION_MAIN freshReset=$didReset")
         }
     }
 
@@ -430,12 +482,14 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         val needed = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (needed.isNotEmpty()) {
+            com.aura.assistant.ai.IshaVoiceContextBridge.suppressFreshResetFor(60_000L)
             requestPermissions(needed.toTypedArray(), PERMISSIONS_REQUEST_CODE)
         }
 
         // Overlay permission for Dynamic Island background presence
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             try {
+                com.aura.assistant.ai.IshaVoiceContextBridge.suppressFreshResetFor(60_000L)
                 val overlayIntent = Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:$packageName")
@@ -452,6 +506,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
                 val roleManager = getSystemService(android.app.role.RoleManager::class.java)
                 if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
                     if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                        com.aura.assistant.ai.IshaVoiceContextBridge.suppressFreshResetFor(60_000L)
                         val roleIntent = roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING)
                         startActivityForResult(roleIntent, 8821)
                     }
@@ -523,6 +578,17 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         } catch (e: Throwable) {
             Log.e(TAG, "screenShareStopReceiver registration error", e)
         }
+
+        try {
+            val bgStopFilter = IntentFilter(IshaBackgroundWorkService.ACTION_STOP_FROM_NOTIF)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(bgWorkStopReceiver, bgStopFilter, RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(bgWorkStopReceiver, bgStopFilter)
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "bgWorkStopReceiver registration error", e)
+        }
     }
 
 
@@ -544,6 +610,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         AuraDynamicIsland.isAppInForeground = true
         AuraDynamicIsland.hide()
+        IshaBackgroundWorkService.dismissCompletionAlert(this)
+        IshaBackgroundWorkService.markBackgroundCompletionCleared()
+        viewModel.refreshPreflightStatus()
         isShakeDetectionEnabled = getSharedPreferences("aura_settings", Context.MODE_PRIVATE).getBoolean("shake_enabled", false)
         if (isShakeDetectionEnabled && accelerometer != null) {
             sensorManager?.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI)
@@ -588,9 +657,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     override fun onStop() {
         super.onStop()
+        stoppedAtMs = System.currentTimeMillis()
         if (isFinishing) {
             try { AuraDynamicIsland.hide() } catch (_: Exception) {}
             try { viewModel.stopVoiceMode() } catch (_: Exception) {}
+            try { IshaBackgroundWorkService.cancel(this) } catch (_: Exception) {}
+        } else if (viewModel.isGenerating.value) {
+            try { IshaBackgroundWorkService.start(this, "ISHA is working in background...") } catch (_: Exception) {}
         }
     }
 
@@ -604,6 +677,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         try { unregisterReceiver(shakeToggleReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(wakeToggleReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(screenShareStopReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(bgWorkStopReceiver) } catch (_: Exception) {}
         try { AuraDynamicIsland.hide() } catch (_: Exception) {}
         try { viewModel.stopVoiceMode() } catch (_: Exception) {}
         super.onDestroy()

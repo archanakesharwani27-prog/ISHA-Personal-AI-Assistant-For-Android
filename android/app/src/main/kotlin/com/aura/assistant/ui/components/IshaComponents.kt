@@ -218,6 +218,9 @@ fun IshaDrawer(
     activeSessionId: String,
     onSelectSession: (String) -> Unit,
     onNewChat: () -> Unit,
+    onOpenDot: () -> Unit = {},
+    dotName: String = "Dot",
+    dotUnreadCount: Int = 0,
     onRenameSession: (String, String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onClearAllChats: () -> Unit,
@@ -283,6 +286,56 @@ fun IshaDrawer(
                             fontSize = 15.sp
                         )
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Proactive Dot Companion Entry
+            Surface(
+                color = ChatGptCard.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ChatGptBorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenDot)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cloud,
+                        contentDescription = null,
+                        tint = ChatGptAccentCyan,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = dotName,
+                        style = AuraTypography.titleMedium.copy(
+                            color = ChatGptTextPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (dotUnreadCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(ChatGptAccentGreen),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = dotUnreadCount.coerceAtMost(9).toString(),
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1655,8 +1708,12 @@ fun IshaBottomBar(
     onClearAttachment: () -> Unit = {},
     initialText: String = "",
     onTextConsumed: () -> Unit = {},
+    effortMode: com.aura.assistant.brain.EffortMode = com.aura.assistant.brain.EffortMode.BALANCED,
+    onCycleEffortMode: () -> Unit = {},
+    applyNavBarPadding: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var text by remember { mutableStateOf("") }
 
     LaunchedEffect(initialText) {
@@ -1666,14 +1723,154 @@ fun IshaBottomBar(
         }
     }
 
+    val activeMentionQuery = remember(text) {
+        com.aura.assistant.brain.IshaUnifiedCommandHub.detectActiveMentionQuery(text)
+    }
+    val mentionSuggestions = remember(activeMentionQuery) {
+        if (activeMentionQuery != null) {
+            com.aura.assistant.brain.IshaUnifiedCommandHub.filterSuggestions(activeMentionQuery, context, limit = 7)
+        } else {
+            emptyList()
+        }
+    }
+    val showSlashHint = remember(text) {
+        com.aura.assistant.brain.IshaUnifiedCommandHub.isSlashMigrationHintVisible(text)
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(ChatGptBackground)
-            .navigationBarsPadding()
+            .let { if (applyNavBarPadding) it.navigationBarsPadding() else it }
             .imePadding()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
+        // Gemini-style `/` -> `@` discovery banner
+        AnimatedVisibility(
+            visible = showSlashHint && activeMentionQuery == null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                color = ChatGptCard,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, ChatGptAccentCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+                    .clickable {
+                        text = com.aura.assistant.brain.IshaUnifiedCommandHub.replaceLeadingSlashWithAt(text)
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AlternateEmail,
+                        contentDescription = null,
+                        tint = ChatGptAccentCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "/ is now @ — Tap to pick tools, skills & plugins",
+                        style = AuraTypography.bodySmall.copy(
+                            color = ChatGptTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Use @",
+                        style = AuraTypography.bodySmall.copy(
+                            color = ChatGptAccentCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
+
+        // Gemini-style unified `@` inline autocomplete drawer (Skills, Apps, Plugins, MCP)
+        AnimatedVisibility(
+            visible = activeMentionQuery != null && mentionSuggestions.isNotEmpty(),
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                color = ChatGptCard,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ChatGptBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .padding(vertical = 4.dp)
+                ) {
+                    items(mentionSuggestions, key = { it.trigger }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    text = com.aura.assistant.brain.IshaUnifiedCommandHub.applyMentionSelection(text, item)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = when (item.category) {
+                                    "Skill" -> ChatGptAccentCyan.copy(alpha = 0.14f)
+                                    "MCP" -> Color(0xFFA855F7).copy(alpha = 0.16f)
+                                    else -> ChatGptAccentGreen.copy(alpha = 0.14f)
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = item.category,
+                                    color = when (item.category) {
+                                        "Skill" -> ChatGptAccentCyan
+                                        "MCP" -> Color(0xFFD8B4FE)
+                                        else -> ChatGptAccentGreen
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "@${item.trigger}  •  ${item.title}",
+                                    style = AuraTypography.bodyMedium.copy(
+                                        color = ChatGptTextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.subtitle,
+                                    style = AuraTypography.bodySmall.copy(
+                                        color = ChatGptTextSecondary,
+                                        fontSize = 11.sp
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Attachment Thumbnail Preview Card (ChatGPT / Gemini style)
         if (attachedMedia != null) {
             Surface(
@@ -1752,17 +1949,42 @@ fun IshaBottomBar(
                 // Plus '+' tools / attachment button
                 IconButton(
                     onClick = onPlusClick,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Add Attachment",
                         tint = if (attachedMedia != null) ChatGptAccentGreen else ChatGptTextSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                // Compact Effort selector pill (Fast / Auto / Deep) inspired by ChatGPT
+                val effortColor = when (effortMode) {
+                    com.aura.assistant.brain.EffortMode.FAST -> ChatGptAccentGreen
+                    com.aura.assistant.brain.EffortMode.DEEP -> ChatGptAccentCyan
+                    else -> ChatGptTextSecondary
+                }
+                Surface(
+                    color = effortColor.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, effortColor.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .padding(start = 2.dp, end = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onCycleEffortMode() }
+                ) {
+                    Text(
+                        text = effortMode.shortLabel,
+                        color = effortColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(2.dp))
 
                 // Text Input Field
                 OutlinedTextField(
@@ -1770,9 +1992,11 @@ fun IshaBottomBar(
                     onValueChange = { text = it },
                     placeholder = {
                         Text(
-                            text = if (attachedMedia != null) "Ask about this image..." else "Message ISHA...",
+                            text = if (attachedMedia != null) "Ask about this image..." else "Message ISHA (@ for skills)...",
                             color = ChatGptTextMuted,
-                            fontSize = 15.sp
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     },
                     colors = OutlinedTextFieldDefaults.colors(
@@ -1863,6 +2087,105 @@ fun IshaBottomBar(
                             contentDescription = "Voice Mode",
                             tint = ChatGptAccentCyan,
                             modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IshaHomeBottomTabBar(
+    activeTab: com.aura.assistant.ui.contract.IshaHomeTab,
+    dotName: String,
+    dotUnreadCount: Int,
+    themePrimary: Color,
+    onSelectChat: () -> Unit,
+    onSelectDot: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = ChatGptBackground,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column {
+            HorizontalDivider(color = ChatGptBorderSubtle, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val isChat = activeTab == com.aura.assistant.ui.contract.IshaHomeTab.CHAT
+                val isDot = activeTab == com.aura.assistant.ui.contract.IshaHomeTab.DOT
+
+                Surface(
+                    color = if (isChat) ChatGptCard else Color.Transparent,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onSelectChat)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isChat) Icons.Filled.Home else Icons.Outlined.Home,
+                            contentDescription = "Chat",
+                            tint = if (isChat) ChatGptTextPrimary else ChatGptTextMuted,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Chat",
+                            color = if (isChat) ChatGptTextPrimary else ChatGptTextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = if (isChat) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+
+                Surface(
+                    color = if (isDot) ChatGptCard else Color.Transparent,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onSelectDot)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = if (isDot) Icons.Filled.Cloud else Icons.Outlined.Cloud,
+                                contentDescription = dotName,
+                                tint = if (isDot) themePrimary else ChatGptTextMuted,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            if (dotUnreadCount > 0 && !isDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(ChatGptAccentGreen)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = dotName,
+                            color = if (isDot) themePrimary else ChatGptTextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = if (isDot) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

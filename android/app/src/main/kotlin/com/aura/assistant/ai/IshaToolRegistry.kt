@@ -3534,10 +3534,37 @@ object IshaToolRegistry {
                 }
 
                 "delete_file" -> {
-                    val path = args.get("file_path")?.asString ?: ""
-                    val vaultPath = IshaFileManager.deleteToVault(context, path)
-                    result.addProperty("status", if (vaultPath != null) "success" else "failed")
-                    result.addProperty("message", if (vaultPath != null) "File backed up to vault and deleted: $vaultPath" else "Could not delete file")
+                    val rawPath = args.get("file_path")?.asString?.trim().orEmpty()
+                    val resolvedTarget = if (rawPath.isNotBlank() && File(rawPath).exists()) {
+                        rawPath
+                    } else if (rawPath.isNotBlank()) {
+                        val nameOnly = File(rawPath).name
+                        val matches = IshaFileManager.searchFiles(context, nameOnly, 10)
+                            .filter { it.name.equals(nameOnly, ignoreCase = true) || it.path.equals(rawPath, ignoreCase = true) }
+                        when {
+                            matches.size == 1 -> matches.single().path
+                            matches.size > 1 -> {
+                                val opts = matches.take(4).joinToString(", ") { it.path }
+                                result.addProperty("status", "needs_clarification")
+                                result.addProperty("message", "Multiple files matched '$nameOnly': $opts. Exact file_path batayein Boss.")
+                                ""
+                            }
+                            else -> rawPath
+                        }
+                    } else ""
+                    if (result.get("status")?.asString != "needs_clarification") {
+                        val vaultPath = if (resolvedTarget.isNotBlank()) IshaFileManager.deleteToVault(context, resolvedTarget) else null
+                        if (vaultPath != null) {
+                            result.addProperty("status", "success")
+                            result.addProperty("file_path", resolvedTarget)
+                            result.addProperty("vault_path", vaultPath)
+                            result.addProperty("message", "File backed up to vault and deleted: $resolvedTarget")
+                        } else {
+                            result.addProperty("status", "failed")
+                            result.addProperty("file_path", resolvedTarget)
+                            result.addProperty("message", "Could not delete file: ${resolvedTarget.ifBlank { "empty path" }}")
+                        }
+                    }
                 }
 
                 "accept_call" -> {
@@ -7929,6 +7956,9 @@ object IshaToolRegistry {
             val safeFileName = File(fileName).name.ifBlank { "generated_file.html" }
             val targetFile = File(targetDir, safeFileName)
             targetFile.writeText(content, Charsets.UTF_8)
+            runCatching {
+                MediaScannerConnection.scanFile(context, arrayOf(targetFile.absolutePath), null, null)
+            }
             Log.i(TAG, "Saved local file: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
 
             result.addProperty("status", "success")
@@ -9123,7 +9153,11 @@ object IshaToolRegistry {
 
     private fun hasUnconfirmedInvalidTemporalPrompt(): Boolean {
         val rawPrompt = IshaVoiceContextBridge.lastUserPrompt
-            ?.substringBefore("[Active Screen Context]:")
+            ?.substringBefore("\n\n[Decisions from this chat]")
+            ?.substringBefore("\n\n[Active Screen Context]")
+            ?.substringBefore("\n\n[Relevant Past Conversation Context]")
+            ?.substringBefore("\n\n[USER-TAUGHT ACTION RULE ACTIVE]")
+            ?.substringBefore("\n[ASR Auto-Corrected Note")
             ?.trim()
             .orEmpty()
         if (rawPrompt.isBlank()) return false
@@ -9498,3 +9532,4 @@ object IshaToolRegistry {
 
 /** Backward compatibility alias for JarvisToolRegistry */
 val JarvisToolRegistry = IshaToolRegistry
+

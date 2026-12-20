@@ -592,6 +592,17 @@ open class IshaNotificationListenerService : NotificationListenerService() {
         }
         sendBroadcast(broadcast)
 
+        try {
+            com.aura.assistant.proactive.IshaDotEngine.onExternalNotificationPosted(
+                context = applicationContext,
+                pkg = pkg,
+                appName = appName,
+                title = title,
+                text = text,
+                priority = priority
+            )
+        } catch (_: Exception) {}
+
     }
 
     private fun classifyPriority(pkg: String, title: String, text: String): String {

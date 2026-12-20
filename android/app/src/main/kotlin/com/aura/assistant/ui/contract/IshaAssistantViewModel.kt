@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.isActive
@@ -77,6 +78,11 @@ enum class MessageSender {
     ISHA,
     AURA,
     TOOL_SYSTEM
+}
+
+enum class IshaHomeTab {
+    CHAT,
+    DOT
 }
 
 /**
@@ -183,6 +189,18 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     private val _isPluginStoreVisible = MutableStateFlow(false)
     val isPluginStoreVisible: StateFlow<Boolean> = _isPluginStoreVisible.asStateFlow()
 
+    // ── Proactive Dot Companion Tab ───────────────────────────────────────────
+    private val _activeHomeTab = MutableStateFlow(IshaHomeTab.CHAT)
+    val activeHomeTab: StateFlow<IshaHomeTab> = _activeHomeTab.asStateFlow()
+
+    val dotConfig = com.aura.assistant.proactive.IshaDotEngine.config
+    val dotMessages = com.aura.assistant.proactive.IshaDotEngine.messages
+    val dotActivities = com.aura.assistant.proactive.IshaDotEngine.activities
+    val isDotThinking = com.aura.assistant.proactive.IshaDotEngine.isThinking
+    val dotUnreadCount = com.aura.assistant.proactive.IshaDotEngine.unreadCount
+
+    private var dotGenerationJob: Job? = null
+
     // ── Reactive Settings State ───────────────────────────────────────────────
     val settingsState = com.aura.assistant.ui.components.IshaSettingsManager.settingsState
     val personaConfig = com.aura.assistant.data.IshaPersonaPreferences.personaConfigFlow
@@ -191,6 +209,66 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     val selectedLanguage = MutableStateFlow(com.aura.assistant.ui.components.IshaSettingsManager.getSavedLanguage(application))
     val isSoundEnabled = MutableStateFlow(com.aura.assistant.ui.components.IshaSettingsManager.settingsState.value.isSoundEnabled)
     val bluetoothAudioStatus = com.aura.assistant.audio.IshaBluetoothAudioRouter.status
+
+    data class AssistantPreflightStatus(
+        val isAccessibilityEnabled: Boolean = true,
+        val isDefaultAssistant: Boolean = true
+    )
+
+    private val _preflightStatus = MutableStateFlow(AssistantPreflightStatus())
+    val preflightStatus: StateFlow<AssistantPreflightStatus> = _preflightStatus.asStateFlow()
+    private var a11yRecheckJob: Job? = null
+
+    fun refreshPreflightStatus() {
+        val app = getApplication<Application>()
+        val isBound = com.aura.assistant.IshaAccessibilityService.instance != null
+        val isSettingOn = com.aura.assistant.IshaAccessibilityService.isEnabledInSettings(app)
+        val isDefault = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = app.getSystemService(Context.ROLE_SERVICE) as? android.app.role.RoleManager
+                rm?.isRoleHeld(android.app.role.RoleManager.ROLE_ASSISTANT) == true
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            true
+        }
+        // If Accessibility is ON in Settings but OS hasn't finished cold-start binding yet,
+        // avoid flashing a false warning banner; re-verify after 1.5s once binding settles.
+        val effectiveAccessibilityUp = isBound || isSettingOn
+        _preflightStatus.value = AssistantPreflightStatus(
+            isAccessibilityEnabled = effectiveAccessibilityUp,
+            isDefaultAssistant = isDefault
+        )
+        a11yRecheckJob?.cancel()
+        if (isSettingOn && !isBound) {
+            a11yRecheckJob = viewModelScope.launch {
+                delay(1500L)
+                val nowBound = com.aura.assistant.IshaAccessibilityService.instance != null
+                if (!nowBound) {
+                    _preflightStatus.value = _preflightStatus.value.copy(isAccessibilityEnabled = false)
+                }
+            }
+        }
+    }
+
+    fun openAccessibilitySettings() {
+        try {
+            val app = getApplication<Application>()
+            com.aura.assistant.ai.IshaVoiceContextBridge.suppressFreshResetFor(90_000L)
+            val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(intent)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to open Accessibility settings: ${e.message}")
+        }
+    }
+
+    fun cycleEffortMode() {
+        com.aura.assistant.ui.components.IshaSettingsManager.cycleEffortMode(getApplication())
+        triggerLightHaptic()
+    }
 
     init {
         prefs.edit().putBoolean("message_speak_enabled", false).apply()
@@ -203,6 +281,21 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         com.aura.assistant.sync.IshaCrossDeviceBridge.init(application)
         com.aura.assistant.sync.IshaCloudSyncBridge.init(application)
         com.aura.assistant.audio.IshaBluetoothAudioRouter.init(application)
+        com.aura.assistant.proactive.IshaDotEngine.init(application)
+        if (com.aura.assistant.proactive.IshaDotEngine.config.value.setAsStartScreen) {
+            _activeHomeTab.value = IshaHomeTab.DOT
+        }
+        refreshPreflightStatus()
+        viewModelScope.launch {
+            com.aura.assistant.IshaAccessibilityService.isConnectedFlow.collect { connected ->
+                if (connected) {
+                    a11yRecheckJob?.cancel()
+                    _preflightStatus.value = _preflightStatus.value.copy(isAccessibilityEnabled = true)
+                } else {
+                    refreshPreflightStatus()
+                }
+            }
+        }
         // initTts() disabled: User strictly requested no TTS speech
 
         liveClient.onLanguageChanged = { lang ->
@@ -399,21 +492,53 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
             val remaining = repository.getAllSessions()
-            val restoreId = repository.activeChat().takeIf { id -> remaining.any { it.id == id } }.orEmpty()
-            val restored = if (restoreId.isEmpty()) emptyList() else repository.getMessages(restoreId)
+            repository.setActiveChat("")
             withContext(Dispatchers.Main) {
                 if (owner != repository.getCurrentUserId()) return@withContext
                 _sessions.value = remaining
-                if (_activeSessionId.value.isBlank() && repository.activeChat() == restoreId) {
-                    _activeSessionId.value = restoreId
-                    _chatMessages.value = restored
-                    com.aura.assistant.ai.IshaVoiceContextBridge.restoreEarlier(restored)
+                if (_activeSessionId.value.isBlank() && _chatMessages.value.isEmpty()) {
+                    _activeSessionId.value = ""
+                    _chatMessages.value = emptyList()
+                    com.aura.assistant.ai.IshaVoiceContextBridge.clear()
+                    chatService.resetChatContext()
                 }
             }
         }
     }
 
     // ── Chat Session Management ────────────────────────────────────────────────
+
+    /**
+     * Opens a clean, Gemini-style fresh chat page on app restart or Assistant/Voice activation,
+     * preserving all previous conversations in Sidebar history and protecting active turns.
+     */
+    fun openFreshChatOnActivation(keepVoiceActive: Boolean = false): Boolean {
+        val hasQueued = synchronized(pendingCommandQueue) { pendingCommandQueue.isNotEmpty() }
+        val hasPendingConfirm = com.aura.assistant.security.ConfirmationEngine.pending.value != null
+        if (_isGenerating.value || hasQueued || hasPendingConfirm ||
+            _isLiveScreenSharing.value || _isLiveCameraActive.value ||
+            com.aura.assistant.IshaBackgroundWorkService.hasUnseenBackgroundCompletion
+        ) {
+            return false
+        }
+        if (!keepVoiceActive && _isVoiceModeActive.value) {
+            stopVoiceMode()
+        }
+        repository.setActiveChat("")
+        chatService.resetChatContext()
+        com.aura.assistant.ai.IshaVoiceContextBridge.clear()
+        if (keepVoiceActive) {
+            liveClient.setSessionHistory("")
+        }
+        _selectedAttachment.value = null
+        _isSettingsVisible.value = false
+        _isToolsSheetVisible.value = false
+        _isPluginStoreVisible.value = false
+        _isApiKeyScreenVisible.value = false
+        _activeSessionId.value = ""
+        _chatMessages.value = emptyList()
+        return true
+    }
 
     fun createNewChat() {
         if (_isVoiceModeActive.value) stopVoiceMode()
@@ -636,8 +761,18 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
             "dispatch_remote_command" -> "Remote device par command dispatch ho raha hai..."
             "autonomous_ui_action" -> "Screen action execute kiya ja raha hai..."
             "find_and_tap" -> "Button find karke tap kar rahi hoon..."
-            "read_screen_text" -> "Screen content padh rahi hoon..."
-            else -> "Action execute ho raha hai..."
+            "read_screen_text", "get_screen_context" -> "Screen content padh rahi hoon..."
+            "analyze_screen_vision" -> "Screen ko visually inspect kar rahi hoon..."
+            "search_internet" -> "Live web par search kar rahi hoon..."
+            "get_weather" -> "Live mausam check kar rahi hoon..."
+            "get_latest_news" -> "Taaza headlines nikal rahi hoon..."
+            "get_daily_briefing" -> "Aaj ka daily briefing joda ja raha hai..."
+            "edit_video" -> "Video studio mein render kar rahi hoon..."
+            "execute_code" -> "Code run karke result verify kar rahi hoon..."
+            "write_local_file" -> "File save kar rahi hoon..."
+            "send_email" -> "Email draft open kar rahi hoon..."
+            "remember_fact", "teach_command_rule" -> "Permanent memory update kar rahi hoon..."
+            else -> "Kaam execute kar rahi hoon..."
         }
     }
 
@@ -773,6 +908,17 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                                 }
                             }
                         }
+                    } else {
+                        // Gemini-style Assist fallback when Accessibility Service is disabled
+                        val assistSnap = com.aura.assistant.ai.IshaVoiceContextBridge.peekPendingAssistSnapshot(consume = true)
+                        if (assistSnap != null) {
+                            if (!assistSnap.screenText.isNullOrBlank()) {
+                                promptToSend = "$promptToSend\n\n[Active Screen Context (Assist)]:\n${assistSnap.screenText}"
+                            }
+                            if (assistSnap.screenshotJpeg != null && assistSnap.screenshotJpeg.isNotEmpty()) {
+                                autoScreenCaptureBytes = assistSnap.screenshotJpeg
+                            }
+                        }
                     }
                 }
 
@@ -832,11 +978,13 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                         }
 
                         override fun onToolStart(toolName: String, args: String) {
+                            val friendly = getFriendlyToolLabel(toolName)
+                            com.aura.assistant.IshaBackgroundWorkService.updateProgress(getApplication(), friendly)
                             viewModelScope.launch(Dispatchers.Main) {
                                 val toolMsg = ChatMessage(
                                     sessionId = currentSessionId,
                                     role = MessageRole.TOOL,
-                                    text = getFriendlyToolLabel(toolName),
+                                    text = friendly,
                                     toolName = toolName,
                                     toolArgs = args,
                                     toolResult = null,
@@ -886,16 +1034,24 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                         }
 
                         override fun onComplete(fullText: String) {
+                            val completedCopy = fullText
                             viewModelScope.launch(Dispatchers.Main) {
                                 val current = _chatMessages.value.toMutableList()
                                 val idx = current.indexOfFirst { it.id == assistantMsgId }
+                                var finalDisplay = completedCopy
                                 if (idx != -1) {
                                     val existing = current[idx]
-                                    val finalText = if (existing.text.isNotBlank()) existing.text else fullText
-                                    current[idx] = existing.copy(text = finalText, isStreaming = false)
+                                    finalDisplay = if (existing.text.isNotBlank()) existing.text else completedCopy
+                                    current[idx] = existing.copy(text = finalDisplay, isStreaming = false)
                                     _chatMessages.value = current
                                 }
                                 _isGenerating.value = false
+                                com.aura.assistant.ai.IshaVoiceContextBridge.clearToolResetSuppression()
+                                com.aura.assistant.IshaBackgroundWorkService.finish(
+                                    context = getApplication(),
+                                    previewText = finalDisplay,
+                                    notifyUser = !com.aura.assistant.AuraDynamicIsland.isAppInForeground
+                                )
                                 saveCurrentMessages()
                                 processNextPendingCommand()
                             }
@@ -912,6 +1068,8 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                                     _chatMessages.value = current
                                 }
                                 _isGenerating.value = false
+                                com.aura.assistant.ai.IshaVoiceContextBridge.clearToolResetSuppression()
+                                com.aura.assistant.IshaBackgroundWorkService.cancel(getApplication())
                                 saveCurrentMessages()
                                 processNextPendingCommand()
                             }
@@ -924,6 +1082,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
                 Log.e(TAG, "onSendTextMessage async dispatch failed: ${e.message}", e)
                 withContext(Dispatchers.Main) {
                     _isGenerating.value = false
+                    com.aura.assistant.ai.IshaVoiceContextBridge.clearToolResetSuppression()
                     processNextPendingCommand()
                 }
             }
@@ -933,9 +1092,11 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
     fun stopGeneration() {
         textPrepJob?.cancel()
         textPrepJob = null
+        com.aura.assistant.IshaBackgroundWorkService.cancel(getApplication())
         if (_isGenerating.value) {
             chatService.cancelCurrentGeneration()
             _isGenerating.value = false
+            com.aura.assistant.ai.IshaVoiceContextBridge.clearToolResetSuppression()
             val current = _chatMessages.value.toMutableList()
             val iterator = current.listIterator()
             while (iterator.hasNext()) {
@@ -1105,11 +1266,231 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun openChatTab() {
+        _activeHomeTab.value = IshaHomeTab.CHAT
+    }
+
+    fun openDotTab(runCheckInIfDue: Boolean = true) {
+        val app = getApplication<Application>()
+        com.aura.assistant.proactive.IshaDotEngine.init(app)
+        com.aura.assistant.proactive.IshaDotEngine.markAllSeen(app)
+        _activeHomeTab.value = IshaHomeTab.DOT
+        if (runCheckInIfDue) {
+            viewModelScope.launch(Dispatchers.IO) {
+                com.aura.assistant.proactive.IshaDotEngine.runProactiveCheckIn(
+                    context = app,
+                    force = false,
+                    notifyIfBackgrounded = false
+                )
+            }
+        }
+    }
+
+    fun triggerDotPulseNow() {
+        val app = getApplication<Application>()
+        dotGenerationJob?.cancel()
+        dotGenerationJob = viewModelScope.launch(Dispatchers.IO) {
+            com.aura.assistant.proactive.IshaDotEngine.runProactiveCheckIn(
+                context = app,
+                force = true,
+                notifyIfBackgrounded = false
+            )
+        }
+    }
+
+    fun toggleDotReaction(messageId: String) {
+        com.aura.assistant.proactive.IshaDotEngine.toggleMessageReaction(getApplication(), messageId)
+    }
+
+    fun updateDotIdentity(name: String, style: com.aura.assistant.proactive.DotAvatarStyle) {
+        com.aura.assistant.proactive.IshaDotEngine.updateIdentity(getApplication(), name, style)
+    }
+
+    fun setDotPaused(paused: Boolean) {
+        com.aura.assistant.proactive.IshaDotEngine.setPaused(getApplication(), paused)
+    }
+
+    fun setDotAsStartScreen(enabled: Boolean) {
+        com.aura.assistant.proactive.IshaDotEngine.setAsStartScreen(getApplication(), enabled)
+    }
+
+    fun setDotPushEnabled(enabled: Boolean) {
+        com.aura.assistant.proactive.IshaDotEngine.setPushEnabled(getApplication(), enabled)
+    }
+
+    fun setDotHideScheduled(hide: Boolean) {
+        com.aura.assistant.proactive.IshaDotEngine.setHideScheduled(getApplication(), hide)
+    }
+
+    fun clearDotFeed() {
+        com.aura.assistant.proactive.IshaDotEngine.clearMessages(getApplication())
+    }
+
+    fun dismissDotActivity(item: com.aura.assistant.proactive.DotActivityItem) {
+        com.aura.assistant.proactive.IshaDotEngine.dismissActivityItem(getApplication(), item)
+    }
+
+    fun stopDotGeneration() {
+        dotGenerationJob?.cancel()
+        dotGenerationJob = null
+        chatService.cancelCurrentGeneration()
+        com.aura.assistant.proactive.IshaDotEngine.setThinking(false)
+    }
+
+    fun sendDotMessage(prompt: String) {
+        val app = getApplication<Application>()
+        val trimmed = prompt.trim()
+        val attached = _selectedAttachment.value
+        if (trimmed.isBlank() && attached == null) return
+        _selectedAttachment.value = null
+        triggerLightHaptic()
+
+        val displayUserText = trimmed.ifBlank { "Attached image" }
+        com.aura.assistant.proactive.IshaDotEngine.appendUserMessage(app, displayUserText, attached?.uri?.toString())
+        val lower = trimmed.lowercase(Locale.ROOT)
+
+        dotGenerationJob?.cancel()
+        dotGenerationJob = viewModelScope.launch(Dispatchers.IO) {
+            com.aura.assistant.proactive.IshaDotEngine.setThinking(true)
+            try {
+                if (trimmed.isNotBlank()) {
+                    AuraMemoryManager.extractAndSaveImplicitFacts(app, trimmed)
+                }
+
+                // Instant built-in Dot actions
+                if (attached == null && (lower == "check-in karo" || lower == "pulse check" || lower == "dot check-in")) {
+                    com.aura.assistant.proactive.IshaDotEngine.runProactiveCheckIn(app, force = true)
+                    return@launch
+                }
+                if (attached == null && (lower == "abhi nahi" || lower == "baad mein" || lower == "later")) {
+                    val salutation = AuraMemoryManager.getResolvedSalutation(app)
+                    com.aura.assistant.proactive.IshaDotEngine.appendDotReply(
+                        context = app,
+                        text = "Bilkul $salutation, koi jaldi nahi! Jab zaroorat ho bas ping kar dena.",
+                        category = "Reply"
+                    )
+                    return@launch
+                }
+                if (attached == null && (lower == "aaj ka agenda batao" || lower == "schedule details" || lower == "pending tasks dikhao")) {
+                    val snap = com.aura.assistant.proactive.IshaDotEngine.collectSignals(app)
+                    val summary = com.aura.assistant.proactive.IshaDotEngine.buildOfflinePulse(
+                        AuraMemoryManager.getResolvedSalutation(app),
+                        snap
+                    )
+                    com.aura.assistant.proactive.IshaDotEngine.appendDotReply(
+                        context = app,
+                        text = summary,
+                        category = "Agenda",
+                        quickReplies = listOf("Check-in karo", "Open in Chat")
+                    )
+                    return@launch
+                }
+                if (lower == "open in chat") {
+                    withContext(Dispatchers.Main) { openChatTab() }
+                    return@launch
+                }
+
+                if (attached == null && trimmed.isNotBlank()) {
+                    val cleanupMsg = com.aura.assistant.proactive.IshaDotEngine.clearStaleTasksAndReminders(app, trimmed)
+                    if (cleanupMsg != null) {
+                        com.aura.assistant.proactive.IshaDotEngine.appendDotReply(
+                            context = app,
+                            text = cleanupMsg,
+                            category = "Action",
+                            quickReplies = listOf("Check-in karo", "Thik hai")
+                        )
+                        return@launch
+                    }
+                }
+
+                if (attached == null && trimmed.isNotBlank()) {
+                    val reflex = com.aura.assistant.brain.OfflineReflexEngine.tryExecute(app, trimmed)
+                    if (reflex != null) {
+                        com.aura.assistant.proactive.IshaDotEngine.appendDotReply(
+                            context = app,
+                            text = reflex.naturalResponse,
+                            category = "Action",
+                            quickReplies = listOf("Thik hai")
+                        )
+                        com.aura.assistant.proactive.IshaDotEngine.refreshActivities(app)
+                        return@launch
+                    }
+                }
+
+                val history = com.aura.assistant.proactive.IshaDotEngine.messages.value
+                    .dropLast(1)
+                    .takeLast(8)
+                    .map { m ->
+                        ChatMessage(
+                            sessionId = "isha_dot",
+                            role = if (m.sender == com.aura.assistant.proactive.DotSender.USER) MessageRole.USER else MessageRole.ASSISTANT,
+                            text = m.text,
+                            timestamp = m.timestamp
+                        )
+                    }
+
+                val signals = com.aura.assistant.proactive.IshaDotEngine.collectSignals(app)
+                val dotPrompt = buildString {
+                    appendLine(displayUserText)
+                    appendLine()
+                    appendLine("[ISHA Dot Context]: Reply inside Dot companion mode concisely (1-4 natural sentences, friend-like Roman Hinglish). Use feminine Hindi/Hinglish verbs ('karti hoon', 'bhejti hoon', 'batati hoon') — never masculine. Active local status: ${signals.agendaSummary}")
+                    if (signals.attentionItems.isNotEmpty()) {
+                        appendLine("Needs attention: ${signals.attentionItems.joinToString("; ")}")
+                    }
+                }
+
+                val replyDeferred = CompletableDeferred<String>()
+                chatService.sendChatStream(
+                    history = history,
+                    newPrompt = dotPrompt,
+                    imageBytes = attached?.bytes,
+                    callback = object : ChatStreamCallback {
+                        val buf = StringBuilder()
+                        override fun onToken(chunk: String) { buf.append(chunk) }
+                        override fun onToolExecution(toolName: String, args: String, result: String) {}
+                        override fun onComplete(fullText: String) {
+                            val finalMsg = if (fullText.isNotBlank()) fullText else buf.toString()
+                            if (!replyDeferred.isCompleted) replyDeferred.complete(finalMsg.trim())
+                        }
+                        override fun onError(errorMessage: String) {
+                            if (!replyDeferred.isCompleted) {
+                                replyDeferred.complete("⚠️ ${errorMessage.ifBlank { "Abhi connect nahi ho pa rahi hoon." }}")
+                            }
+                        }
+                    }
+                )
+                val finalReply = withTimeoutOrNull(45_000L) { replyDeferred.await() }
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { com.aura.assistant.proactive.IshaDotEngine.enforceFemaleSelfGrammar(it) }
+                    ?: "Thodi network problem lag rahi hai Boss, ek baar phir try karein?"
+
+                com.aura.assistant.proactive.IshaDotEngine.appendDotReply(
+                    context = app,
+                    text = finalReply,
+                    category = "Reply"
+                )
+                com.aura.assistant.proactive.IshaDotEngine.refreshActivities(app)
+            } finally {
+                com.aura.assistant.proactive.IshaDotEngine.setThinking(false)
+            }
+        }
+    }
+
     fun startVoiceMode() {
+        startVoiceModeWithHistory(
+            ConversationContext.prepare(_activeSessionId.value, _chatMessages.value, "").voiceText()
+        )
+    }
+
+    fun startDotVoiceCall() {
+        startVoiceModeWithHistory(com.aura.assistant.proactive.IshaDotEngine.buildDotVoiceContext())
+    }
+
+    private fun startVoiceModeWithHistory(sessionHistoryText: String) {
         _isVoiceModeActive.value = true
 
-        // 🔗 Unbroken Context Bridge: Carry recent text conversation turns into Voice Mode
-        liveClient.setSessionHistory(ConversationContext.prepare(_activeSessionId.value, _chatMessages.value, "").voiceText())
+        // 🔗 Unbroken Context Bridge: Carry recent conversation or Dot companion turns into Voice Mode
+        liveClient.setSessionHistory(sessionHistoryText)
 
         val app = getApplication<Application>()
         runCatching { com.aura.assistant.audio.IshaBluetoothAudioRouter.acquireVoiceRoute(app) }
@@ -1128,6 +1509,25 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             kotlinx.coroutines.delay(100)
             connectVoiceOrOfflineFallback()
+            val assistSnap = com.aura.assistant.ai.IshaVoiceContextBridge.peekPendingAssistSnapshot(consume = true)
+            if (assistSnap != null && (assistSnap.screenshotJpeg != null || !assistSnap.screenText.isNullOrBlank())) {
+                val liveReady = withTimeoutOrNull(4500L) {
+                    liveClient.liveState.first {
+                        it == AuraLiveState.LISTENING || it == AuraLiveState.SPEAKING
+                    }
+                }
+                if (liveReady != null && _isVoiceModeActive.value) {
+                    assistSnap.screenshotJpeg?.let { jpeg ->
+                        liveClient.sendScreenJpeg(jpeg, forceSend = true)
+                    }
+                    val screenTxt = assistSnap.screenText?.take(900).orEmpty()
+                    if (screenTxt.isNotBlank()) {
+                        liveClient.sendTextMessage(
+                            "[Assist Screen Context from ${assistSnap.packageName ?: "active app"}]: $screenTxt. Use this ONLY if Boss asks about their screen right now."
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1449,6 +1849,7 @@ class IshaAssistantViewModel(application: Application) : AndroidViewModel(applic
             com.aura.assistant.sync.IshaCloudSyncBridge.stopSessionsListener()
             resetAccountContext()
             repository.switchUser(targetUid)
+            com.aura.assistant.proactive.IshaDotEngine.reloadForCurrentAccount(getApplication())
             _activeSessionId.value = ""
             _chatMessages.value = emptyList()
             loadInitialSessions()

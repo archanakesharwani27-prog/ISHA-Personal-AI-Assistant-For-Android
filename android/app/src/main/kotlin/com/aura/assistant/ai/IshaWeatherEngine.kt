@@ -88,11 +88,14 @@ object IshaWeatherEngine {
     }
 
     internal fun extractRequestedPlace(rawLocation: String?): String {
-        val stripped = rawLocation
+        val repaired = rawLocation?.let {
+            com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(it)
+        }
+        val stripped = repaired
             ?.replace(Regex("""[?!.,]+"""), " ")
             ?.replace(
                 Regex(
-                    """\b(weather|mausam|mosam|mausm|forecast|temperature|temp|barish|baarish|rain|raining|hogi|hoga|honge|rahega|rhega|rehga|rahegi|rhegi|chances?|thand|garmi|humidity|wind|hawa|aaj|kal|parso|abhi|today|tomorrow|tonight|now|right|will|it|there|be|is|are|was|were|ka|ki|ke|ko|kya|kab|kitna|kitni|kitne|kaisa|kesa|kaisi|kesi|kaise|hai|hain|ho|batao|btao|bataiye|btaiye|bata|de|do|dekho|check|current|live|please|jldi|jaldi|bhai|yaar|boss|isha|yahan|wahan|waha|iska|uska|mein|me|par|pe|pr|in|at|of|for|on)\b""",
+                    """\b(weather|weathr|wether|wheather|waether|mausam|mosam|mausm|forecast|temperature|temp|temprature|barish|baarish|rain|raining|hogi|hoga|honge|rahega|rhega|rehga|rahegi|rhegi|chances?|thand|garmi|humidity|wind|hawa|aaj|aj|kal|parso|abhi|today|tomorrow|tonight|now|right|will|it|there|be|is|are|was|were|ka|ki|ke|ko|k|m|h|hn|kya|kab|kitna|kitni|kitne|kaisa|kesa|ksa|kaisi|kesi|ksi|kaise|kse|hai|hain|ho|batao|btao|bta|btana|batana|bataiye|btaiye|bata|de|do|dekho|check|current|live|please|plz|pls|jldi|jaldi|bhai|bro|yaar|boss|isha|yahan|wahan|waha|iska|uska|mein|me|par|pe|pr|in|at|of|for|on|kar|kr|kro|karo)\b""",
                     RegexOption.IGNORE_CASE
                 ),
                 " "

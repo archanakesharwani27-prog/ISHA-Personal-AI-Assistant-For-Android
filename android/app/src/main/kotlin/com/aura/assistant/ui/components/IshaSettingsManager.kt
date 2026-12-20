@@ -26,6 +26,7 @@ object IshaSettingsManager {
     private const val KEY_AUTO_DECLINE_SPAM = "auto_decline_spam_enabled"
     private const val KEY_COMMUNITY_CALLER_ID = "community_caller_id_enabled"
     private const val KEY_BLUETOOTH_AUDIO_ROUTING = "bluetooth_audio_routing_enabled"
+    private const val KEY_EFFORT_MODE = "response_effort_mode"
 
     private var prefs: SharedPreferences? = null
 
@@ -50,6 +51,7 @@ object IshaSettingsManager {
             val msgSpeak = false
             val callAnnounce = p.getBoolean(KEY_CALL_ANNOUNCEMENT, true)
             val btRouting = p.getBoolean(KEY_BLUETOOTH_AUDIO_ROUTING, true)
+            val effortId = p.getString(KEY_EFFORT_MODE, com.aura.assistant.brain.EffortMode.BALANCED.id)
 
             _settingsState.value = IshaSettingsState(
                 isWakeWordEnabled = wake,
@@ -60,7 +62,8 @@ object IshaSettingsManager {
                 isSoundEnabled = sound,
                 isMessageSpeakEnabled = false,
                 isCallAnnouncementEnabled = callAnnounce,
-                isBluetoothAudioRoutingEnabled = btRouting
+                isBluetoothAudioRoutingEnabled = btRouting,
+                effortMode = com.aura.assistant.brain.EffortMode.fromId(effortId)
             )
         }
     }
@@ -151,6 +154,22 @@ object IshaSettingsManager {
     fun setBluetoothAudioRoutingEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_BLUETOOTH_AUDIO_ROUTING, enabled).apply()
         _settingsState.value = _settingsState.value.copy(isBluetoothAudioRoutingEnabled = enabled)
+    }
+
+    fun getEffortMode(context: Context): com.aura.assistant.brain.EffortMode {
+        val raw = getPrefs(context).getString(KEY_EFFORT_MODE, null)
+        return com.aura.assistant.brain.EffortMode.fromId(raw)
+    }
+
+    fun setEffortMode(context: Context, mode: com.aura.assistant.brain.EffortMode) {
+        getPrefs(context).edit().putString(KEY_EFFORT_MODE, mode.id).apply()
+        _settingsState.value = _settingsState.value.copy(effortMode = mode)
+    }
+
+    fun cycleEffortMode(context: Context): com.aura.assistant.brain.EffortMode {
+        val next = com.aura.assistant.brain.EffortMode.next(getEffortMode(context))
+        setEffortMode(context, next)
+        return next
     }
 
     fun getSavedVoice(context: Context): String {

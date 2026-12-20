@@ -222,6 +222,8 @@ class GeminiLiveClient(private val context: Context) {
     // Fast barge-in state: when user interrupts, suppress residual incoming server audio chunks
     @Volatile
     private var isBargeInActive = false
+    @Volatile
+    private var bargeInActivatedAtMs = 0L
 
     // Rolling buffer of completed turns for in-session context continuity (up to 30 turns ~ 10-15 minutes)
     private val turnBuffer = ConversationTurnBuffer(maxTurns = 30)
@@ -391,9 +393,6 @@ class GeminiLiveClient(private val context: Context) {
             val existing = audioTrack
             if (existing != null && existing.state == AudioTrack.STATE_INITIALIZED && currentAudioTrackUsage == usage) {
                 com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredOutput(existing)
-                if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    existing.play()
-                }
                 return
             }
             existing?.release()
@@ -419,7 +418,6 @@ class GeminiLiveClient(private val context: Context) {
                 .build()
 
             com.aura.assistant.audio.IshaBluetoothAudioRouter.applyPreferredOutput(audioTrack)
-            audioTrack?.play()
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize native AudioTrack", e)
         }
@@ -429,17 +427,37 @@ class GeminiLiveClient(private val context: Context) {
         playbackJob?.cancel()
         playbackJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                val chunk = audioPlaybackChannel.receiveCatching().getOrNull() ?: break
-                try {
-                    val track = audioTrack ?: continue
-                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        track.play()
-                    }
-                    track.write(chunk, 0, chunk.size)
-                } catch (e: Exception) {
-                    Log.e(TAG, "AudioTrack playback error", e)
+                val chunk = kotlinx.coroutines.withTimeoutOrNull(600L) {
+                    audioPlaybackChannel.receiveCatching().getOrNull()
+                }
+                if (chunk == null) {
+                    try {
+                        val track = audioTrack
+                        if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            track.pause()
+                        }
+                    } catch (_: Exception) {}
+                    val nextChunk = audioPlaybackChannel.receiveCatching().getOrNull() ?: break
+                    writeChunkWithPrime(nextChunk)
+                } else {
+                    writeChunkWithPrime(chunk)
                 }
             }
+        }
+    }
+
+    private fun writeChunkWithPrime(chunk: ByteArray) {
+        try {
+            val track = audioTrack ?: return
+            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                // Prime buffer cleanly before play() so Samsung AudioFlinger avoids onset underruns.
+                track.write(chunk, 0, chunk.size)
+                track.play()
+            } else {
+                track.write(chunk, 0, chunk.size)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "AudioTrack playback error", e)
         }
     }
 
@@ -449,7 +467,6 @@ class GeminiLiveClient(private val context: Context) {
             audioTrack?.pause()
             audioTrack?.flush()
             audioTrack?.setVolume(1.0f)
-            audioTrack?.play()
         } catch (_: Exception) {}
         clearAssistantStreamer()
     }
@@ -586,7 +603,9 @@ class GeminiLiveClient(private val context: Context) {
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                     val text = bytes.utf8()
-                    Log.d(TAG, "WS binary message received (${bytes.size} bytes): ${text.take(80)}")
+                    if (!text.contains("audio/pcm")) {
+                        Log.d(TAG, "WS binary message received (${bytes.size} bytes): ${text.take(80)}")
+                    }
                     handleServerMessage(text)
                 }
 
@@ -926,6 +945,7 @@ class GeminiLiveClient(private val context: Context) {
                                     Log.i(TAG, "Confirmed intentional user barge-in (RMS=$rms, isSpeech=${vadResult.isSpeech}). Stopping assistant speech!")
                                     flushAudioPlayback()
                                     playbackEndTime = 0L
+                                    bargeInActivatedAtMs = System.currentTimeMillis()
                                     isBargeInActive = true
                                     bargeInConsecutiveFrames = 0
                                     hasUserSpokenInSession = true
@@ -1413,10 +1433,12 @@ class GeminiLiveClient(private val context: Context) {
                     }
                 }
 
-                // Discard residual model audio chunks if client barge-in is currently active
+                // Discard residual model audio chunks briefly right after client barge-in, never muting subsequent turns
                 if (isBargeInActive && serverContent.has("modelTurn")) {
-                    Log.d(TAG, "Dropping residual modelTurn audio chunk during active client barge-in")
-                    return
+                    if (System.currentTimeMillis() - bargeInActivatedAtMs <= 750L) {
+                        return
+                    }
+                    isBargeInActive = false
                 }
 
                 // Audio chunks from model turn
@@ -1442,6 +1464,7 @@ class GeminiLiveClient(private val context: Context) {
 
                 if (serverContent.has("turnComplete") &&
                     serverContent.get("turnComplete").asBoolean) {
+                    isBargeInActive = false
                     flushPendingAssistantText()
                     val recentTexts = turnBuffer.recentTurns().map { it.userText }
                     val userTurn = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(

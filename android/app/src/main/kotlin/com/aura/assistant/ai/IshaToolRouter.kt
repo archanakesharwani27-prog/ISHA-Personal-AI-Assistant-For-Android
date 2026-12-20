@@ -269,6 +269,11 @@ object IshaToolRouter {
         Pattern.CASE_INSENSITIVE
     )
 
+    private val EXPLICIT_MUSIC_OR_PLAYBACK_PATTERN = Pattern.compile(
+        "\\b(song|gana|gaana|music|geet|play|baja|bajao|chala|chalao|youtube|yt|spotify|shorts|short|subscribe|like video|skip ad|pause|resume|next song)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
     private val CREATIVE_WRITING_ONLY_PATTERN = Pattern.compile(
         "\\b(title|titles|caption|captions|script|ideas|suggest|joke|jokes|chutkula|story|kahani|shayari|poem|kavita|quote|quotes)\\b",
         Pattern.CASE_INSENSITIVE
@@ -294,18 +299,63 @@ object IshaToolRouter {
         Pattern.CASE_INSENSITIVE
     )
 
+    private val WHATSAPP_ONLY_PATTERN = Pattern.compile(
+        "\\b(whatsapp|whatsap|chat|status lagao|backup|type_message|type_text|share|bhejo|send)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val CALL_PATTERN = Pattern.compile(
+        "\\b(call|dial|caller|spam|unknown|identify|pehechan|pahchan|kaat do|uthalo|recent calls)\\b|\\b(?:phone\\s+(?:kar|karo|lagao|laga|mila|aaya|uthalo|uthao|kaat|kaato)|kiska\\s+phone)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val SMS_EMAIL_NOTIF_PATTERN = Pattern.compile(
+        "\\b(sms|recent sms|email|mail|inbox|notification|notifications|clear notification|clear notifications|announce|announcement|announcements)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
     private val TIME_PATTERN = Pattern.compile(
         "\\b(alarm|timer|time|samay|kitne baje|remind|reminder|calendar|meeting|schedule|scheduled|wish|birthday|midnight|aadhi raat|note|calculator|hisaab|calculate|yaad rakhna|remember|recall|teach|rule)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
+    private val FILE_PATTERN = Pattern.compile(
+        "\\b(file|files|folder|documents|downloads|sdcard|storage/emulated|pdf|txt|html|recycle|trash|delete_file|search_files|write_local_file|open_local_file)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
     private val DIAGNOSTICS_PATTERN = Pattern.compile(
-        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|recycle|files|file|photos count|videos count|internet speed|update|version|naya update|status report|briefing|daily briefing|hud|jarvis|diagnostics|device health|system report|phone status|wifi status|wifi name|wifi ka naam|bluetooth status|data usage|kitna data|hotspot status|connected devices|status batao|manage storage|running apps|background apps|gallery organize|organize gallery|sort gallery|youtube history|watch history|search history|chrome history)\\b",
+        "\\b(battery|percentage|charge|charging|storage|space|ram|clean|photos count|videos count|internet speed|update|version|naya update|status report|briefing|daily briefing|hud|jarvis|diagnostics|device health|system report|phone status|wifi status|wifi name|wifi ka naam|bluetooth status|data usage|kitna data|hotspot status|connected devices|status batao|manage storage|running apps|background apps|gallery organize|organize gallery|sort gallery|youtube history|watch history|search history|chrome history)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
     private val APPS_NAV_PATTERN = Pattern.compile(
         "\\b(open|kholo|khol|launch|install|play store|map|maps|rasta|location|kahan hai|direction|camera|photo khicho|selfie|sos|emergency|siren|routine|dusre phone|dusra phone|other phone|samsung|lava|installed|discover apps|discover_installed_apps|universal_app_control|list_app_workflows|workflow|workflows|universal controller)\\b|\\bapps?\\s+installed\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val MAPS_LOCATION_PATTERN = Pattern.compile(
+        "\\b(map|maps|google maps|rasta|location|kahan hai|direction|directions|navigate|navigation)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val EMERGENCY_SIREN_PATTERN = Pattern.compile(
+        "\\b(sos|emergency|siren|police|ambulance|danger|bacaho|bachao)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val REMOTE_ROUTINE_PATTERN = Pattern.compile(
+        "\\b(routine|dusre phone|dusra phone|other phone|second phone|phone a|phone b|remote command|dispatch_remote_command|run_named_routine)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val CAMERA_LAUNCH_PATTERN = Pattern.compile(
+        "\\b(camera|selfie|photo khicho|photo kheench|snap photo)\\b",
+        Pattern.CASE_INSENSITIVE
+    )
+
+    private val STORE_INSTALL_PATTERN = Pattern.compile(
+        "\\b(install|play store|download app)\\b",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -349,6 +399,40 @@ object IshaToolRouter {
         Pattern.CASE_INSENSITIVE
     )
 
+    private val FILE_DOMAIN_TOOLS = setOf(
+        "search_files", "write_local_file", "open_local_file", "delete_file", "empty_recycle_bin"
+    )
+    private val APPS_CORE_ROUTING_TOOLS = setOf(
+        "open_app", "perform_app_action", "universal_app_control", "discover_installed_apps", "list_app_workflows"
+    )
+    private val MAPS_ROUTING_TOOLS = setOf("navigate_maps", "google_maps", "get_location")
+    private val EMERGENCY_ROUTING_TOOLS = setOf("emergency_sos", "play_siren", "stop_siren")
+    private val REMOTE_ROUTINE_ROUTING_TOOLS = setOf("dispatch_remote_command", "run_named_routine")
+    private val HEALTH_DIAG_ROUTING_TOOLS = setOf(
+        "get_battery_status", "get_storage_space", "get_media_storage_stats",
+        "get_running_apps", "check_device_health", "jarvis_status_briefing",
+        "get_daily_briefing", "check_app_update"
+    )
+    private val NET_DIAG_ROUTING_TOOLS = setOf(
+        "get_wifi_networks", "get_device_connectivity_and_usage", "check_internet_speed", "set_navigation_mode"
+    )
+    private val WHATSAPP_ROUTING_TOOLS = setOf(
+        "send_whatsapp", "send_whatsapp_media", "delete_whatsapp_media",
+        "type_message", "type_text", "chat_on_whatsapp",
+        "start_continuous_chat", "stop_continuous_chat",
+        "whatsapp_post_status", "whatsapp_trigger_backup", "whatsapp_open_settings",
+        "share_media", "query_contact", "manage_contacts", "get_contacts_list",
+        "remember_contact", "schedule_message_task", "read_screen_text"
+    )
+    private val CALL_ROUTING_TOOLS = setOf(
+        "make_call", "accept_call", "decline_call", "identify_caller", "get_recent_calls",
+        "query_contact", "manage_contacts", "get_contacts_list", "remember_contact"
+    )
+    private val SMS_EMAIL_NOTIF_ROUTING_TOOLS = setOf(
+        "send_sms", "read_recent_sms", "send_email",
+        "read_notifications", "clear_notifications", "toggle_message_announcements"
+    )
+
     /**
      * Resolves the minimal, deterministic set of tool names needed for a prompt.
      * Used by both [routeToolsForPrompt] and prompt builders to keep token counts small.
@@ -367,12 +451,14 @@ object IshaToolRouter {
             .substringBefore("\n\n[Relevant Past Conversation Context]")
             .trim()
         if (rawClean.isEmpty()) return emptySet()
-        val repairedPrompt = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(rawClean, recentUserPrompts)
+        val mentionParse = com.aura.assistant.brain.IshaUnifiedCommandHub.parsePromptMentions(context, rawClean)
+        val effectiveRawPrompt = mentionParse.cleanedPrompt.ifBlank { rawClean }
+        val repairedPrompt = com.aura.assistant.brain.IshaSpeechCorrector.repairSpeechTranscript(effectiveRawPrompt, recentUserPrompts)
         val clean = com.aura.assistant.brain.IshaSpeechCorrector.normalizeForRouting(repairedPrompt)
-            .ifBlank { rawClean }
+            .ifBlank { effectiveRawPrompt }
 
-        // 1. Direct Multimodal Screen / Camera Perception:
-        if (hasImage && !SCREEN_INTERACTIVE_PATTERN.matcher(clean).find() && !COMMS_PATTERN.matcher(clean).find()) {
+        // 1. Direct Multimodal Screen / Camera Perception (unless explicit @ mention requested tools):
+        if (hasImage && mentionParse.forcedTools.isEmpty() && !SCREEN_INTERACTIVE_PATTERN.matcher(clean).find() && !COMMS_PATTERN.matcher(clean).find()) {
             return emptySet()
         }
 
@@ -380,12 +466,24 @@ object IshaToolRouter {
         // Never attach hardware/media/comms toggles on complaints unless explicit read/web/diagnostics requested.
         val isComplaint = IntentRouter.isComplaintOrProblem(clean)
 
-        // 3. Domain Intent Matching
+        // 3. Domain Intent Matching (Focused sub-bundles keep tool count sharp: ~2-16 tools vs 40-50)
         val selectedNames = mutableSetOf<String>()
+        if (mentionParse.forcedTools.isNotEmpty() && !isComplaint) {
+            selectedNames.addAll(mentionParse.forcedTools)
+        }
 
         val isCreativeVideoPrompt = CREATIVE_WRITING_ONLY_PATTERN.matcher(clean).find() &&
             !EXPLICIT_MEDIA_CONTROL_PATTERN.matcher(clean).find()
-        if (!isComplaint && !isCreativeVideoPrompt && MEDIA_PATTERN.matcher(clean).find()) {
+        val hasExplicitVideoEditAction = EXPLICIT_VIDEO_EDIT_ACTION_PATTERN.matcher(clean).find()
+        val isVideoStudioTask = !isComplaint && (!isCreativeVideoPrompt || hasExplicitVideoEditAction) &&
+            VIDEO_STUDIO_PATTERN.matcher(clean).find()
+        if (isVideoStudioTask) {
+            selectedNames.addAll(VIDEO_STUDIO_TOOLS)
+        }
+        val shouldAttachMedia = !isComplaint && !isCreativeVideoPrompt &&
+            MEDIA_PATTERN.matcher(clean).find() &&
+            (!isVideoStudioTask || EXPLICIT_MUSIC_OR_PLAYBACK_PATTERN.matcher(clean).find())
+        if (shouldAttachMedia) {
             selectedNames.addAll(MEDIA_TOOLS)
         }
         if (!isComplaint && (HARDWARE_PATTERN.matcher(clean).find() || UNLOCK_PATTERN.matcher(clean).find())) {
@@ -395,16 +493,56 @@ object IshaToolRouter {
             com.aura.assistant.IshaAccessibilityService.instance?.isWhatsappChatOpen() == true
         } catch (_: Exception) { false }
         if ((!isComplaint && COMMS_PATTERN.matcher(clean).find()) || isWhatsappOpen) {
-            selectedNames.addAll(COMMS_TOOLS)
+            val isWaMatch = WHATSAPP_ONLY_PATTERN.matcher(clean).find() || isWhatsappOpen
+            val isCallMatch = CALL_PATTERN.matcher(clean).find()
+            val isSmsOrMailMatch = SMS_EMAIL_NOTIF_PATTERN.matcher(clean).find()
+            if (isWaMatch) selectedNames.addAll(WHATSAPP_ROUTING_TOOLS)
+            if (isCallMatch) selectedNames.addAll(CALL_ROUTING_TOOLS)
+            if (isSmsOrMailMatch) selectedNames.addAll(SMS_EMAIL_NOTIF_ROUTING_TOOLS)
+            if (!isWaMatch && !isCallMatch && !isSmsOrMailMatch) {
+                selectedNames.addAll(WHATSAPP_ROUTING_TOOLS)
+                selectedNames.addAll(CALL_ROUTING_TOOLS)
+            }
         }
         if (TIME_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(TIME_PRODUCTIVITY_TOOLS)
         }
+        val isPureVideoEditPath = isVideoStudioTask &&
+            !clean.contains(Regex("\\b(txt|pdf|html|documents|downloads|recycle|trash|search_files|write_local_file|open_local_file)\\b", RegexOption.IGNORE_CASE))
+        if (!isPureVideoEditPath && FILE_PATTERN.matcher(clean).find()) {
+            selectedNames.addAll(FILE_DOMAIN_TOOLS)
+        }
         if (DIAGNOSTICS_PATTERN.matcher(clean).find()) {
-            selectedNames.addAll(SYSTEM_DIAGNOSTICS_TOOLS)
+            selectedNames.addAll(HEALTH_DIAG_ROUTING_TOOLS)
+            if (clean.contains(Regex("\\b(wifi|wi-fi|bluetooth|hotspot|data|internet|network|speed|navigation)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.addAll(NET_DIAG_ROUTING_TOOLS)
+            }
+            if (clean.contains(Regex("\\b(gallery|organize|sort|recycle)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("organize_gallery")
+                selectedNames.add("empty_recycle_bin")
+            }
+            if (clean.contains(Regex("\\b(manage storage|app storage|cache)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("manage_app_storage")
+            }
+            if (clean.contains(Regex("\\b(notification|notifications)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("read_notifications")
+                selectedNames.add("clear_notifications")
+            }
+            if (clean.contains(Regex("\\b(youtube|chrome|watch history|search history)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.add("clear_youtube_history")
+                selectedNames.add("clear_chrome_history")
+            }
         }
         if (!isComplaint && APPS_NAV_PATTERN.matcher(clean).find()) {
-            selectedNames.addAll(APPS_NAV_TOOLS)
+            val isNegativeOpenOnly = clean.contains(Regex("\\bopen\\s+mat\\s+(?:kar|karna|kro|karo)\\b", RegexOption.IGNORE_CASE))
+            if (!isNegativeOpenOnly) {
+                selectedNames.addAll(APPS_CORE_ROUTING_TOOLS)
+            }
+            if (MAPS_LOCATION_PATTERN.matcher(clean).find()) selectedNames.addAll(MAPS_ROUTING_TOOLS)
+            if (CAMERA_LAUNCH_PATTERN.matcher(clean).find()) selectedNames.add("open_camera")
+            if (STORE_INSTALL_PATTERN.matcher(clean).find()) selectedNames.add("install_store_app")
+            if (EMERGENCY_SIREN_PATTERN.matcher(clean).find()) selectedNames.addAll(EMERGENCY_ROUTING_TOOLS)
+            if (REMOTE_ROUTINE_PATTERN.matcher(clean).find()) selectedNames.addAll(REMOTE_ROUTINE_ROUTING_TOOLS)
         }
         if (WEB_PATTERN.matcher(clean).find() || IntentRouter.isLiveWebInfoQuery(clean)) {
             selectedNames.addAll(WEB_TOOLS)
@@ -425,13 +563,12 @@ object IshaToolRouter {
         }
         if (CODE_AND_FILE_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(CODE_AND_FILE_TOOLS)
+            if (clean.contains(Regex("\\b(file|documents|downloads|save|folder)\\b", RegexOption.IGNORE_CASE))) {
+                selectedNames.addAll(FILE_DOMAIN_TOOLS)
+            }
         }
         if (MCP_META_PATTERN.matcher(clean).find()) {
             selectedNames.addAll(MCP_META_TOOLS)
-        }
-        val hasExplicitVideoEditAction = EXPLICIT_VIDEO_EDIT_ACTION_PATTERN.matcher(clean).find()
-        if (!isComplaint && (!isCreativeVideoPrompt || hasExplicitVideoEditAction) && VIDEO_STUDIO_PATTERN.matcher(clean).find()) {
-            selectedNames.addAll(VIDEO_STUDIO_TOOLS)
         }
         if (!isComplaint) {
             try {
@@ -439,10 +576,11 @@ object IshaToolRouter {
             } catch (_: Throwable) {}
         }
 
-        // Cross-domain status bridge: if user asks status about wifi/bluetooth/hotspot/data, ensure diagnostics tools are present
+        // Cross-domain status bridge: only network/health status tools, never file/gallery/remote clutter
         if (clean.contains(Regex("\\b(status|connected|usage|naam|name|kiska|kitna|kitni)\\b", RegexOption.IGNORE_CASE)) &&
             clean.contains(Regex("\\b(wifi|wi-fi|bluetooth|hotspot|data|battery|storage|network)\\b", RegexOption.IGNORE_CASE))) {
-            selectedNames.addAll(SYSTEM_DIAGNOSTICS_TOOLS)
+            selectedNames.addAll(HEALTH_DIAG_ROUTING_TOOLS)
+            selectedNames.addAll(NET_DIAG_ROUTING_TOOLS)
         }
 
         // 4. Contextual Continuity & Follow-Up Resolution (Anaphora / Ellipsis):

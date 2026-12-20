@@ -304,10 +304,19 @@ object IshaMemoryManager {
      * Returns the user's preferred name (defaults to "Ansh Kesharwani").
      */
     fun getUserName(context: Context): String {
-        val profileName = com.aura.assistant.auth.IshaAuthManager.sessionState.value.name.ifBlank { "Boss" }
+        val session = com.aura.assistant.auth.IshaAuthManager.sessionState.value
+        val emailLocal = session.email.substringBefore("@").replace(".", "").replace("_", "").trim().lowercase()
+        fun sanitizeName(candidate: String): String {
+            val trimmed = candidate.trim()
+            val normalized = trimmed.replace(".", "").replace("_", "").replace(" ", "").lowercase()
+            val invalid = setOf("kya", "kaun", "what", "who", "user", "someone", "dost")
+            val looksLikeEmailHandle = (emailLocal.isNotBlank() && normalized == emailLocal) ||
+                Regex("""^[a-z]{4,}\d{2,}$""", RegexOption.IGNORE_CASE).matches(trimmed)
+            return if (trimmed.isBlank() || trimmed.lowercase() in invalid || looksLikeEmailHandle) "" else trimmed
+        }
+        val profileName = sanitizeName(session.name).ifBlank { "Boss" }
         val raw = getPrefs(context).getString(KEY_USER_NAME, profileName) ?: profileName
-        val invalid = setOf("kya", "kaun", "what", "who", "user", "someone", "dost")
-        return if (raw.isBlank() || raw.lowercase() in invalid) profileName else raw
+        return sanitizeName(raw).ifBlank { profileName }
     }
 
     /**
@@ -473,7 +482,15 @@ object IshaMemoryManager {
                 lowerClean.contains("pata karo") || lowerClean.contains("what is") ||
                 lowerClean.contains("who is") || lowerClean.contains("tell me") ||
                 lowerClean.contains("yaad hai") || lowerClean.contains("kuch yaad")
-        if (isQuestion) {
+        // Never auto-extract facts from questions, ephemeral chat scopes, or explicit "don't save" statements!
+        val isDoNotSave = lowerClean.contains("mat rakh") ||
+                lowerClean.contains("save mat") ||
+                lowerClean.contains("yaad mat") ||
+                lowerClean.contains("don't save") ||
+                lowerClean.contains("do not save") ||
+                lowerClean.contains("sirf is chat") ||
+                lowerClean.contains("only for this chat")
+        if (isQuestion || isDoNotSave) {
             return
         }
 

@@ -146,9 +146,7 @@ object IshaAuthManager {
         init(context)
         val cleanEmail = email.trim().lowercase()
         val resolvedName = when {
-            !displayName.isNullOrBlank() -> displayName
-            cleanEmail.contains("@") -> cleanEmail.substringBefore("@").replace(".", " ").split(" ")
-                .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
+            !displayName.isNullOrBlank() -> displayName.trim()
             else -> "Boss"
         }
         val localUid = "google_" + hashPassword(cleanEmail).take(16)
@@ -331,8 +329,8 @@ object IshaAuthManager {
                     if (task.isSuccessful) {
                         val firebaseUser = auth.currentUser
                         val uid = firebaseUser?.uid ?: ("user_" + hashPassword(cleanEmail).take(16))
-                        val resolvedName = firebaseUser?.displayName?.ifBlank { null }
-                            ?: cleanEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
+                        val resolvedName = firebaseUser?.displayName?.trim()?.ifBlank { null }
+                            ?: "Boss"
 
                         // Update presence & active user record in Cloud Firestore
                         recordUserInFirestore(

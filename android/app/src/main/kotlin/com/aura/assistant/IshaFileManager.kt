@@ -229,16 +229,59 @@ object IshaFileManager {
      * falls back to selection-only query on older builds.
      */
     fun searchFiles(ctx: Context, query: String, limit: Int = 20): List<FileEntry> {
-        val uris = listOf(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Files.getContentUri("external"),
-        )
-        return uris
-            .flatMap { uri -> queryMediaStore(ctx, uri, limit, nameFilter = query) }
+        val cleanQuery = query.trim()
+        val mediaResults = runCatching {
+            val uris = listOfNotNull(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Files.getContentUri("external"),
+            )
+            uris.flatMap { uri -> queryMediaStore(ctx, uri, limit, nameFilter = cleanQuery.ifEmpty { null }) }
+        }.getOrDefault(emptyList())
+        val directResults = searchDirectFilesystem(ctx, cleanQuery, limit)
+        return (directResults + mediaResults)
+            .filter { it.path.isNotBlank() }
             .distinctBy { it.path }
+            .sortedByDescending { it.modifiedMs }
             .take(limit)
+    }
+
+    private fun searchDirectFilesystem(ctx: Context, query: String, limit: Int): List<FileEntry> {
+        val queryLower = query.trim().lowercase(Locale.ROOT)
+        val roots = linkedSetOf<File>().apply {
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) }.getOrNull()?.let { add(it) }
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()?.let { add(it) }
+            runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES) }.getOrNull()?.let { add(it) }
+            runCatching { ctx.getExternalFilesDir(null) }.getOrNull()?.let { add(it) }
+            runCatching { ctx.filesDir }.getOrNull()?.let { add(it) }
+        }
+        val found = mutableListOf<FileEntry>()
+        for (root in roots) {
+            if (!root.exists() || !root.canRead()) continue
+            runCatching {
+                root.walkTopDown()
+                    .maxDepth(3)
+                    .filter { it.isFile && !it.path.contains("/$VAULT_DIR") }
+                    .forEach { file ->
+                        val nameMatch = queryLower.isEmpty() ||
+                            file.name.lowercase(Locale.ROOT).contains(queryLower) ||
+                            file.absolutePath.lowercase(Locale.ROOT).contains(queryLower)
+                        if (nameMatch) {
+                            found += FileEntry(
+                                name = file.name,
+                                path = file.absolutePath,
+                                sizeBytes = file.length(),
+                                mimeType = guessMime(file.name),
+                                modifiedMs = file.lastModified(),
+                                isDir = false
+                            )
+                        }
+                    }
+            }
+            if (found.size >= limit * 2) break
+        }
+        return found.sortedByDescending { it.modifiedMs }.take(limit)
     }
 
     /**
@@ -354,7 +397,12 @@ object IshaFileManager {
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
             val dest = File(vaultDir, "${ts}_${src.name}")
             src.copyTo(dest, overwrite = true)
-            src.delete()
+            val deleted = src.delete()
+            if (deleted) {
+                runCatching {
+                    android.media.MediaScannerConnection.scanFile(ctx, arrayOf(src.absolutePath), null, null)
+                }
+            }
             Log.i(TAG, "Vaulted: ${src.path} → ${dest.path}")
             dest.absolutePath
         }.getOrNull()

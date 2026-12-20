@@ -41,6 +41,9 @@ import com.aura.assistant.data.PersonaArchetype
 import com.aura.assistant.data.SalutationTitle
 import com.aura.assistant.data.UserAgeGroup
 import com.aura.assistant.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // ── Settings Sub-Pages Enum ──────────────────────────────────────────────────
 enum class SettingsPage(val title: String, val subtitle: String) {
@@ -53,6 +56,7 @@ enum class SettingsPage(val title: String, val subtitle: String) {
     CONNECTED_DEVICES("Paired Devices", "Cross-device pairing & remote control"),
     LOCAL_REMINDERS("Reminders", "Schedule reminders and morning briefing"),
     LOCAL_TASKS("Tasks", "Saved progress and pending actions"),
+    DOT_COMPANION("ISHA Dot", "Proactive check-ins, alerts & start screen"),
     PERSONAL_MEMORY("Personal memory", "Review and edit saved facts"),
     PERMISSIONS_PAGE("Permissions & Status", "Live Android permission status"),
     ABOUT_PAGE("About ISHA", "Architecture & pipeline specs")
@@ -68,7 +72,8 @@ data class IshaSettingsState(
     val isSoundEnabled: Boolean = true,
     val isMessageSpeakEnabled: Boolean = false,
     val isCallAnnouncementEnabled: Boolean = true,
-    val isBluetoothAudioRoutingEnabled: Boolean = true
+    val isBluetoothAudioRoutingEnabled: Boolean = true,
+    val effortMode: com.aura.assistant.brain.EffortMode = com.aura.assistant.brain.EffortMode.BALANCED
 )
 
 typealias AuraSettingsState = IshaSettingsState
@@ -107,6 +112,7 @@ fun IshaSettingsSheet(
     onOpenDiagnostics: () -> Unit = {},
     onOpenApiKeyEntry: () -> Unit = {},
     onOpenPluginStore: () -> Unit = {},
+    onOpenDot: () -> Unit = {},
     onLogout: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -308,6 +314,14 @@ fun IshaSettingsSheet(
                 SettingsPage.LOCAL_REMINDERS -> LocalReminderSettings()
 
                 SettingsPage.LOCAL_TASKS -> LocalTaskSettings()
+
+                SettingsPage.DOT_COMPANION -> DotCompanionSubPage(
+                    themePrimary = themePrimary,
+                    onOpenDotFeed = {
+                        onDismiss()
+                        onOpenDot()
+                    }
+                )
 
                 SettingsPage.PERSONAL_MEMORY -> PersonalMemorySettings()
 
@@ -586,6 +600,19 @@ private fun MainSettingsView(
             subtitle = if (hasCustomKeySet) ApiKeyManager.maskKey(userCustomKey) else "Isha Cloud (Zero-Key Active)",
             badgeText = if (hasCustomKeySet) "Custom" else "Free",
             onClick = onOpenApiKey
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        val dotCfg by com.aura.assistant.proactive.IshaDotEngine.config.collectAsState()
+        SettingsNavigationRow(
+            icon = Icons.Default.Cloud,
+            iconTint = ChatGptAccentCyan,
+            title = "${dotCfg.displayName} Proactive Companion",
+            subtitle = if (dotCfg.isPaused) "Paused • Tap to configure check-ins"
+            else "Active • Push ${if (dotCfg.pushEnabled) "On" else "Off"}",
+            badgeText = if (dotCfg.isPaused) "Paused" else "Live",
+            onClick = { onNavigate(SettingsPage.DOT_COMPANION) }
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -2250,6 +2277,112 @@ private fun PermissionInfoRow(
                 tint = ChatGptTextMuted.copy(alpha = 0.6f),
                 modifier = Modifier.size(14.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun DotCompanionSubPage(
+    themePrimary: Color,
+    onOpenDotFeed: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cfg by com.aura.assistant.proactive.IshaDotEngine.config.collectAsState()
+    var feedback by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            color = ChatGptCard,
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, ChatGptBorder)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Proactive Check-ins", color = ChatGptTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Background reminders, task alerts & briefings", color = ChatGptTextMuted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = !cfg.isPaused,
+                        onCheckedChange = { active ->
+                            com.aura.assistant.proactive.IshaDotEngine.setPaused(context, !active)
+                        }
+                    )
+                }
+
+                HorizontalDivider(color = ChatGptBorderSubtle)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Push Notifications", color = ChatGptTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Notify when ${cfg.displayName} posts an update", color = ChatGptTextMuted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = cfg.pushEnabled,
+                        onCheckedChange = { enabled ->
+                            com.aura.assistant.proactive.IshaDotEngine.setPushEnabled(context, enabled)
+                        }
+                    )
+                }
+
+                HorizontalDivider(color = ChatGptBorderSubtle)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Set ${cfg.displayName} as Start Screen", color = ChatGptTextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text("Open ISHA directly on the Dot feed", color = ChatGptTextMuted, fontSize = 12.sp)
+                    }
+                    Switch(
+                        checked = cfg.setAsStartScreen,
+                        onCheckedChange = { start ->
+                            com.aura.assistant.proactive.IshaDotEngine.setAsStartScreen(context, start)
+                        }
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    feedback = "Check-in generate ho raha hai..."
+                    scope.launch(Dispatchers.IO) {
+                        com.aura.assistant.proactive.IshaDotEngine.runProactiveCheckIn(context, force = true)
+                        withContext(Dispatchers.Main) {
+                            feedback = "Naya check-in ${cfg.displayName} feed mein add ho gaya."
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = ChatGptCard, contentColor = themePrimary),
+                border = androidx.compose.foundation.BorderStroke(1.dp, themePrimary.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Check-in Now", fontWeight = FontWeight.SemiBold)
+            }
+
+            Button(
+                onClick = onOpenDotFeed,
+                colors = ButtonDefaults.buttonColors(containerColor = themePrimary, contentColor = Color.Black),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Open ${cfg.displayName}", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (feedback.isNotBlank()) {
+            Text(text = feedback, color = ChatGptAccentGreen, fontSize = 12.sp)
         }
     }
 }

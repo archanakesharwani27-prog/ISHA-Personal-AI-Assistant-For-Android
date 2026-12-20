@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import com.aura.assistant.ai.IshaContactMemoryManager
 import com.aura.assistant.ai.IshaMemoryManager
 import com.aura.assistant.ai.IshaToolRegistry
+import com.aura.assistant.ai.IshaToolRouter
 import com.aura.assistant.ai.IshaVoiceContextBridge
 import com.aura.assistant.auth.IshaAuthManager
 import com.aura.assistant.auth.UserProfile
@@ -282,6 +283,109 @@ class SecurityAndReliabilityRegressionTest {
         assertTrue(remoteHttp.exceptionOrNull()?.message.orEmpty().contains("https://", true))
     }
 
+    @Test
+    fun toolRouterPrunesNoisyFileVideoAndBatteryDomains() {
+        val fileWriteTools = IshaToolRouter.resolveToolNamesForPrompt(
+            "Documents folder me test_isha_audit.txt file banao jisme likha ho Hello aur open mat karna"
+        )
+        assertTrue("write_local_file" in fileWriteTools)
+        assertFalse("dispatch_remote_command" in fileWriteTools)
+        assertFalse("emergency_sos" in fileWriteTools)
+        assertFalse("play_siren" in fileWriteTools)
+        assertTrue("Expected lean tool count <=10, got ${fileWriteTools.size}: $fileWriteTools", fileWriteTools.size <= 10)
+
+        val deleteTools = IshaToolRouter.resolveToolNamesForPrompt("Documents folder se qa_del_test.txt delete karo")
+        assertTrue("delete_file" in deleteTools)
+        assertTrue("search_files" in deleteTools)
+        assertTrue("Expected lean delete tools <=8, got ${deleteTools.size}: $deleteTools", deleteTools.size <= 8)
+
+        val trimTools = IshaToolRouter.resolveToolNamesForPrompt(
+            "Video Studio se /sdcard/Movies/sample_video.mp4 ko 0 se 2 second tak trim karke naya video banao (original delete mat karna)"
+        )
+        assertTrue("edit_video" in trimTools)
+        assertFalse("play_youtube" in trimTools)
+        assertTrue("Expected lean video tools <=4, got ${trimTools.size}: $trimTools", trimTools.size <= 4)
+
+        val batteryTools = IshaToolRouter.resolveToolNamesForPrompt("Abhi phone battery kitni hai?")
+        assertTrue("get_battery_status" in batteryTools)
+        assertFalse("dispatch_remote_command" in batteryTools)
+        assertFalse("delete_file" in batteryTools)
+    }
+
+    @Test
+    fun temporalGuardIgnoresPriorDecisionsContextLeakWhileRejectingActual25Baje() = runBlocking {
+        val ctx = RegressionContext(Files.createTempDirectory("isha_temp_ctx").toFile())
+        setActiveAccount(ctx, "user_temporal_test")
+
+        // Valid current prompt whose appended prior chat context happens to mention '25 baje' must succeed
+        IshaVoiceContextBridge.lastUserPrompt =
+            "Aaj 11:55 pm par Rahul (+919999990001) ko WhatsApp message schedule karo: QA Audit Ping\n\n[Decisions from this chat]\n- kal 25 baje reminder set karo"
+        val validRes = IshaToolRegistry.executeTool(ctx, "schedule_message_task", JsonObject().apply {
+            addProperty("phone_number", "+919999990001")
+            addProperty("recipient_label", "Rahul")
+            addProperty("message", "QA Audit Ping")
+            addProperty("channel", "whatsapp")
+            addProperty("due_time", "23:55")
+            addProperty("day_offset", 0)
+        })
+        assertEquals("success", validRes.get("status")?.asString)
+
+        // Genuine unconfirmed '25 baje' in the active prompt must still require clarification
+        IshaVoiceContextBridge.lastUserPrompt = "kal 25 baje reminder set karo qa_invalid_25"
+        val badRes = IshaToolRegistry.executeTool(ctx, "create_reminder", JsonObject().apply {
+            addProperty("title", "qa_invalid_25")
+            addProperty("due_time", "01:00")
+            addProperty("day_offset", 1)
+        })
+        assertEquals("needs_clarification", badRes.get("status")?.asString)
+    }
+
+    @Test
+    fun fileSearchFindsDirectFilesAndVerifierConfirmsDeleteOnDisk() = runBlocking {
+        val ctx = RegressionContext(Files.createTempDirectory("isha_file_ctx").toFile())
+        val target = File(ctx.filesDir, "qa_del_test.txt").apply { writeText("qa content") }
+        assertTrue(target.exists())
+
+        val hits = IshaFileManager.searchFiles(ctx, "qa_del_test.txt", 10)
+        assertTrue("Expected direct filesystem search to find qa_del_test.txt", hits.any { it.name == "qa_del_test.txt" })
+
+        val delRes = IshaToolRegistry.executeTool(ctx, "delete_file", JsonObject().apply {
+            addProperty("file_path", "qa_del_test.txt")
+        })
+        assertEquals("success", delRes.get("status")?.asString)
+        assertFalse("Original file must be removed on disk", target.exists())
+
+        val evidence = ExecutionVerifier.verify(ctx, "delete_file", JsonObject(), delRes)
+        assertTrue("ExecutionVerifier should verify file absence: ${evidence.observedState}", evidence.verified)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun userNameSanitizationNeverLeaksEmailHandle() {
+        val ctx = RegressionContext(Files.createTempDirectory("isha_name_ctx").toFile())
+        IshaAuthManager.init(ctx)
+        val field = IshaAuthManager::class.java.getDeclaredField("_sessionState").apply { isAccessible = true }
+        val flow = field.get(IshaAuthManager) as MutableStateFlow<UserProfile>
+
+        flow.value = UserProfile(
+            isLoggedIn = true,
+            uid = "u_email_leak",
+            name = "Archanakesharwani27",
+            email = "archanakesharwani27@gmail.com",
+            provider = "GOOGLE"
+        )
+        assertEquals("Boss", IshaMemoryManager.getUserName(ctx))
+
+        flow.value = UserProfile(
+            isLoggedIn = true,
+            uid = "u_real_name",
+            name = "Ansh Kesharwani",
+            email = "archanakesharwani27@gmail.com",
+            provider = "GOOGLE"
+        )
+        assertEquals("Ansh Kesharwani", IshaMemoryManager.getUserName(ctx))
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun setActiveAccount(context: Context, uid: String?) {
         IshaAuthManager.init(context)
@@ -299,6 +403,7 @@ class SecurityAndReliabilityRegressionTest {
         override fun getPackageName(): String = "com.isha.assistant.test"
         override fun getFilesDir(): File = files
         override fun getCacheDir(): File = cache
+        override fun getExternalFilesDir(type: String?): File = File(files, type ?: "ext").apply { mkdirs() }
         override fun getSystemService(name: String): Any? = null
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             prefsMap.computeIfAbsent(name) { InMemPrefs() }

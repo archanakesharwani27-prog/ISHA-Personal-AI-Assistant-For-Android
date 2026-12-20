@@ -16,6 +16,7 @@ open class IshaBootReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED) {
             com.aura.assistant.autonomy.LocalReminders.restore(context)
             com.aura.assistant.autonomy.ScheduledActions.restore(context)
+            com.aura.assistant.proactive.IshaDotEngine.schedulePeriodicPulse(context)
             val hasAudioPerm = androidx.core.content.ContextCompat.checkSelfPermission(
                 context,
                 android.Manifest.permission.RECORD_AUDIO

@@ -28,6 +28,94 @@ object IshaVoiceContextBridge {
     @Volatile
     var lastUserPrompt: String? = null
 
+    @Volatile
+    var suppressFreshResetUntilMs: Long = 0L
+
+    @Volatile
+    var suppressToolResetUntilMs: Long = 0L
+
+    private const val ASSIST_CONTEXT_TTL_MS = 90_000L
+
+    data class AssistScreenSnapshot(
+        val packageName: String?,
+        val screenText: String?,
+        val screenshotJpeg: ByteArray?,
+        val timestampMs: Long
+    )
+
+    @Volatile
+    private var latestAssistSnapshot: AssistScreenSnapshot? = null
+
+    fun setPendingAssistContext(packageName: String?, screenText: String?) {
+        synchronized(lock) {
+            val existing = latestAssistSnapshot?.takeIf {
+                System.currentTimeMillis() - it.timestampMs <= ASSIST_CONTEXT_TTL_MS
+            }
+            val cleanedText = screenText?.trim()?.takeIf { it.isNotBlank() }?.take(1600)
+            latestAssistSnapshot = AssistScreenSnapshot(
+                packageName = packageName?.takeIf { it.isNotBlank() } ?: existing?.packageName,
+                screenText = cleanedText ?: existing?.screenText,
+                screenshotJpeg = existing?.screenshotJpeg,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+        Log.i(TAG, "Captured Assist screen context (pkg=$packageName, chars=${screenText?.length ?: 0})")
+    }
+
+    fun setPendingAssistScreenshot(jpegBytes: ByteArray?) {
+        if (jpegBytes == null || jpegBytes.isEmpty()) return
+        synchronized(lock) {
+            val existing = latestAssistSnapshot?.takeIf {
+                System.currentTimeMillis() - it.timestampMs <= ASSIST_CONTEXT_TTL_MS
+            }
+            latestAssistSnapshot = AssistScreenSnapshot(
+                packageName = existing?.packageName,
+                screenText = existing?.screenText,
+                screenshotJpeg = jpegBytes,
+                timestampMs = System.currentTimeMillis()
+            )
+        }
+        Log.i(TAG, "Captured Assist screenshot JPEG (${jpegBytes.size} bytes)")
+    }
+
+    fun peekPendingAssistSnapshot(consume: Boolean = false): AssistScreenSnapshot? = synchronized(lock) {
+        val snap = latestAssistSnapshot ?: return@synchronized null
+        if (System.currentTimeMillis() - snap.timestampMs > ASSIST_CONTEXT_TTL_MS) {
+            latestAssistSnapshot = null
+            return@synchronized null
+        }
+        if (consume) {
+            latestAssistSnapshot = null
+        }
+        snap
+    }
+
+    /**
+     * Suppresses background-return fresh-chat reset temporarily while ISHA shows
+     * a system permission dialog or media/file picker.
+     */
+    fun suppressFreshResetFor(durationMs: Long = 20_000L) {
+        val target = System.currentTimeMillis() + durationMs.coerceAtLeast(1_000L)
+        if (target > suppressFreshResetUntilMs) {
+            suppressFreshResetUntilMs = target
+        }
+    }
+
+    /**
+     * Suppresses fresh-chat reset briefly while an external UI tool (Chrome, WhatsApp, etc.)
+     * bounces back into ISHA; cleared automatically once the chat turn completes.
+     */
+    fun suppressToolResetFor(durationMs: Long = 20_000L) {
+        val target = System.currentTimeMillis() + durationMs.coerceAtLeast(500L)
+        if (target > suppressToolResetUntilMs) {
+            suppressToolResetUntilMs = target
+        }
+    }
+
+    fun clearToolResetSuppression() {
+        suppressToolResetUntilMs = 0L
+    }
+
     /**
      * Records a completed turn from any modality (Voice, Text chat, Dynamic Island).
      */
@@ -125,6 +213,7 @@ object IshaVoiceContextBridge {
             turnBuffer.clear()
             lastTargetContact = null
             lastUserPrompt = null
+            latestAssistSnapshot = null
         }
         Log.d(TAG, "Cross-modal context bridge cleared.")
     }

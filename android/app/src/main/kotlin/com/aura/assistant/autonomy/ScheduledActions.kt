@@ -97,7 +97,7 @@ object ScheduledActions {
 
     private fun alarmManager(context: Context) = context.getSystemService(AlarmManager::class.java)
 
-    private fun signal(context: Context, id: String, action: String): PendingIntent {
+    private fun signal(context: Context, id: String, action: String): PendingIntent? {
         val intent = Intent(context, ScheduledActionReceiver::class.java)
             .setAction(action)
             .setData(Uri.fromParts("isha-scheduled-action", id, null))
@@ -325,7 +325,11 @@ object ScheduledActions {
         val current = find(context, id) ?: return false
         val updated = current.copy(status = ScheduledActionStatus.CANCELLED, lastStatusReason = "Cancelled by user")
         check(prefs(context).edit().putString(id, gson.toJson(updated)).commit())
-        alarmManager(context)?.cancel(signal(context, id, "deliver"))
+        val mgr = alarmManager(context) ?: return true
+        val pending = signal(context, id, "deliver")
+        if (pending != null) {
+            mgr.cancel(pending)
+        }
         return true
     }
 
@@ -336,9 +340,9 @@ object ScheduledActions {
     }
 
     private fun scheduleAlarm(context: Context, item: ScheduledAction) {
-        val pending = signal(context, item.id, "deliver")
-        val due = item.dueMillis.coerceAtLeast(System.currentTimeMillis() + 1_000L)
         val mgr = alarmManager(context) ?: return
+        val pending = signal(context, item.id, "deliver") ?: return
+        val due = item.dueMillis.coerceAtLeast(System.currentTimeMillis() + 1_000L)
         val canExact = Build.VERSION.SDK_INT < 31 || try {
             mgr.canScheduleExactAlarms()
         } catch (_: Exception) {

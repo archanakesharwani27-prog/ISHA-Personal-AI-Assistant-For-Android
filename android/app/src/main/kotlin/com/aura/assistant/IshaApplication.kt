@@ -24,6 +24,7 @@ class IshaApplication : Application() {
             IshaAuthManager.init(this)
             IshaDeviceRegistry.init(this)
             IshaCrossDeviceBridge.init(this)
+            com.aura.assistant.proactive.IshaDotEngine.init(this)
 
             // Battery exemption is an explicit Settings action. Do not reopen Android's
             // permission prompt on every process start after the user declines it.

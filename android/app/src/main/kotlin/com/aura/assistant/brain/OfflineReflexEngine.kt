@@ -43,7 +43,8 @@ object OfflineReflexEngine {
         if (execute && prompt.isNotBlank()) {
             com.aura.assistant.ai.IshaVoiceContextBridge.lastUserPrompt = prompt
         }
-        val clean = IshaSpeechCorrector.normalizeForRouting(prompt).lowercase().trim()
+        val repairedPrompt = IshaSpeechCorrector.repairSpeechTranscript(prompt)
+        val clean = IshaSpeechCorrector.normalizeForRouting(repairedPrompt).lowercase().trim()
         val memoryPrompt = prompt.trim()
         saveFact.matchEntire(memoryPrompt)?.let { match ->
             val (key, value) = match.destructured
@@ -773,7 +774,7 @@ object OfflineReflexEngine {
             !clean.contains("alarm") && !clean.contains("reminder") && !clean.contains("calendar")
         ) {
             val response = if (execute) {
-                com.aura.assistant.ai.IshaWeatherEngine.getLiveWeather(context, prompt)
+                com.aura.assistant.ai.IshaWeatherEngine.getLiveWeather(context, repairedPrompt.ifBlank { prompt })
             } else "Checking live weather..."
             return OfflineReflexResult("get_weather", response, true)
         }

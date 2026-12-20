@@ -23,6 +23,7 @@
     <!-- Foreground service with microphone and special use (required for WakeWordService) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -169,6 +170,8 @@
         <!-- ── Main Activity ─────────────────────────────────────────────── -->
         <receiver android:name=".autonomy.LocalReminderReceiver" android:exported="false" />
         <receiver android:name=".autonomy.ScheduledActionReceiver" android:exported="false" />
+        <receiver android:name=".proactive.IshaDotPulseReceiver" android:exported="false" />
+        <receiver android:name=".proactive.IshaDotActionReceiver" android:exported="false" />
 
         <activity
             android:name=".sync.IshaPairedUnlockActivity"
@@ -287,6 +290,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="ISHA background voice keyword and device shake detection" />
         </service>
+
+        <service
+            android:name=".IshaBackgroundWorkService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
 
         <!-- ── Boot receiver (restart wake service after phone restart) ─── -->
         <receiver

@@ -52,6 +52,25 @@ object ExecutionEngine {
         "whatsapp_send_pending"
     )
 
+    private val EXTERNAL_UI_RETURN_TOOLS = setOf(
+        "open_app",
+        "search_internet",
+        "youtube_search",
+        "play_youtube",
+        "navigate_maps",
+        "google_maps",
+        "chat_on_whatsapp",
+        "whatsapp_type_message",
+        "type_message",
+        "send_sms",
+        "send_email",
+        "make_call",
+        "universal_app_control",
+        "perform_app_action",
+        "run_routine",
+        "create_alarm"
+    )
+
     private val RETRYABLE_STATE_MISMATCH_METHODS = setOf(
         "AudioManager.getStreamVolume",
         "Settings.System.SCREEN_BRIGHTNESS",
@@ -78,6 +97,9 @@ object ExecutionEngine {
     ): ToolResult {
         if (!recentPrompt.isNullOrBlank()) {
             com.aura.assistant.ai.IshaVoiceContextBridge.lastUserPrompt = recentPrompt
+        }
+        if (tool.name in EXTERNAL_UI_RETURN_TOOLS) {
+            com.aura.assistant.ai.IshaVoiceContextBridge.suppressToolResetFor(20_000L)
         }
         val toolContext = ToolContext(
             applicationContext = context,

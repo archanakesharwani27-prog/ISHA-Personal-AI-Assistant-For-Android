@@ -598,8 +598,22 @@ object ExecutionVerifier {
                     observedState = executionResult?.get("message")?.asString ?: "Gallery organization is unsupported on device.",
                     method = "unsupported_capability_boundary"
                 )
+                "delete_file" -> {
+                    val deletedPath = executionResult?.get("file_path")?.asString?.trim()
+                        ?: arguments.get("file_path")?.asString?.trim().orEmpty()
+                    if (status == "success" && deletedPath.isNotBlank()) {
+                        val stillPresent = java.io.File(deletedPath).exists()
+                        if (!stillPresent) {
+                            VerificationEvidence(true, "Verified deleted from disk: $deletedPath", "filesystem_absence")
+                        } else {
+                            VerificationEvidence(false, "File still exists on disk: $deletedPath", "filesystem_still_exists")
+                        }
+                    } else {
+                        VerificationEvidence(false, executionResult?.get("message")?.asString ?: "File deletion verify nahi ho saki.", "dispatch_only")
+                    }
+                }
                 "clear_chrome_history", "clear_youtube_history",
-                "delete_file", "share_media", "cross_app_workflow" -> {
+                "share_media", "cross_app_workflow" -> {
                     VerificationEvidence(false, executionResult?.get("message")?.asString ?: "Action ka final result confirm nahi hua.", "dispatch_only")
                 }
 

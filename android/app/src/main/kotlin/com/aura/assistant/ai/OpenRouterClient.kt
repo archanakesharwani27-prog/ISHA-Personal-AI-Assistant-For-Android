@@ -143,9 +143,22 @@ class OpenRouterClient(
     }
 
     private val httpClient = customHttpClient ?: OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    private fun isTimeoutFailure(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is java.net.SocketTimeoutException || cur is java.io.InterruptedIOException) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
 
     private fun openRouterHeaders(): Map<String, String> = mapOf(
         "HTTP-Referer" to "https://github.com/archanakesharwani27-prog/ISHA-Personal-AI-Assistant-For-Android",
@@ -176,6 +189,12 @@ class OpenRouterClient(
         val msg = e?.message ?: return null
         val match = Regex("HTTP\\s+(\\d{3})").find(msg) ?: return null
         return match.groupValues[1].toIntOrNull()
+    }
+
+    private fun currentEffortMode(): com.aura.assistant.brain.EffortMode = try {
+        com.aura.assistant.ui.components.IshaSettingsManager.getEffortMode(context)
+    } catch (_: Throwable) {
+        com.aura.assistant.brain.EffortMode.BALANCED
     }
 
     /**
@@ -549,6 +568,7 @@ class OpenRouterClient(
         )
 
         var lastException: Exception? = null
+        var timeoutFailures = 0
 
         for (model in models) {
             if ("$url|$model" in unavailableModels) continue
@@ -568,14 +588,15 @@ class OpenRouterClient(
 
                 while (step < maxToolSteps) {
                     step++
+                    val effort = currentEffortMode()
                     val root = JsonObject().apply {
                         addProperty("model", model)
                         add("messages", activeMessages)
                         add("tools", tools)
                         addProperty("tool_choice", "auto")
                         addProperty("stream", false)
-                        addProperty("temperature", 0.3)
-                        addProperty("max_tokens", 768)
+                        addProperty("temperature", minOf(effort.temperature, 0.35))
+                        addProperty("max_tokens", effort.maxTokens.coerceAtLeast(768))
                     }
 
                     val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -761,8 +782,13 @@ class OpenRouterClient(
                 val code = extractHttpCode(e)
                 if (code == 404 || code == 410) {
                     unavailableModels.add("$url|$model")
-                } else if (code == 401 || (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))) {
+                } else if (code == 401 ||
+                    (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))
+                ) {
                     break
+                } else if (isTimeoutFailure(e)) {
+                    timeoutFailures++
+                    if (timeoutFailures >= 1) break
                 }
             }
         }
@@ -778,12 +804,13 @@ class OpenRouterClient(
         messages: JsonArray,
         callback: ChatStreamCallback
     ): String = withContext(Dispatchers.IO) {
+        val effort = currentEffortMode()
         val root = JsonObject().apply {
             addProperty("model", model)
             add("messages", messages)
             addProperty("stream", true)
-            addProperty("temperature", 0.4)
-            addProperty("max_tokens", 2048)
+            addProperty("temperature", effort.temperature)
+            addProperty("max_tokens", effort.maxTokens.coerceAtLeast(1536))
         }
 
         val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -857,15 +884,17 @@ class OpenRouterClient(
         val messagesArray = buildMessagesArray(systemPrompt, history, prompt)
 
         var lastException: Exception? = null
+        var timeoutFailures = 0
 
+        val effort = currentEffortMode()
         for (model in models) {
             if ("$url|$model" in unavailableModels) continue
             val root = JsonObject().apply {
                 addProperty("model", model)
                 add("messages", messagesArray)
                 addProperty("stream", true)
-                addProperty("temperature", 0.5)
-                addProperty("max_tokens", 1024)
+                addProperty("temperature", effort.temperature)
+                addProperty("max_tokens", effort.maxTokens)
             }
 
             val body = root.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -895,8 +924,13 @@ class OpenRouterClient(
                 val code = extractHttpCode(e)
                 if (code == 404 || code == 410) {
                     unavailableModels.add("$url|$model")
-                } else if (code == 401 || (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))) {
+                } else if (code == 401 ||
+                    (code == 402 && (model.endsWith(":free") || model == "openrouter/free"))
+                ) {
                     break
+                } else if (isTimeoutFailure(e)) {
+                    timeoutFailures++
+                    if (timeoutFailures >= 1) break
                 }
             }
         }
